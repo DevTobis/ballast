@@ -1736,10 +1736,37 @@ mod test {
     }
 
     #[test]
+    fn open_assigns_sequential_ids_three() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let limit = 1_000 * PRICE_SCALE;
+        let first = try_open(&h, &h.lender, &h.borrower, &h.asset, limit, 1_000, 86_400);
+        let second = try_open(&h, &h.lender, &h.borrower, &h.asset, limit, 1_000, 86_400);
+        let third = try_open(&h, &h.lender, &h.borrower, &h.asset, limit, 1_000, 86_400);
+        assert_eq!(first, 0);
+        assert_eq!(second, first + 1);
+        assert_eq!(third, second + 1);
+    }
+
+    #[test]
     #[should_panic(expected = "credit-line: limit must be positive")]
     fn open_rejects_zero_limit() {
         let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
         try_open(&h, &h.lender, &h.borrower, &h.asset, 0, 1_000, 86_400);
+    }
+
+    #[test]
+    #[should_panic(expected = "credit-line: limit must be positive")]
+    fn open_rejects_negative_limit() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        try_open(
+            &h,
+            &h.lender,
+            &h.borrower,
+            &h.asset,
+            -1,
+            1_000,
+            86_400,
+        );
     }
 
     #[test]
