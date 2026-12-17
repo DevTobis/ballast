@@ -1380,13 +1380,14 @@ impl CreditLine {
     }
 }
 
-#[cfg(test)]
-mod test {
-    use super::*;
-    use ballast_common::price::PRICE_SCALE;
-    use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
-    use soroban_sdk::testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke};
-    use soroban_sdk::IntoVal;
+    #[cfg(test)]
+    mod test {
+        use super::*;
+        use ballast_common::price::PRICE_SCALE;
+        use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
+        use soroban_sdk::testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke};
+        use soroban_sdk::IntoVal;
+        use soroban_sdk::xdr::{ContractEventBody, ScVal, ScSymbol};
 
     // A minimal in-crate mock token implementing just `transfer`/`balance`/`mint` — same
     // hermetic cross-contract-testing pattern as `pledge-vault`'s mock token; a real Stellar
@@ -1736,6 +1737,25 @@ mod test {
         let second = try_open(&h, &h.lender, &h.borrower, &h.asset, limit, 1_000, 86_400);
         assert_eq!(first, 0);
         assert_eq!(second, first + 1);
+    }
+
+    /// `line_opened` event published from `open`.
+    #[test]
+    fn open_publishes_line_opened_event() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let _id = open_line(h, 1_000_000);
+        let events = h.env.events().all();
+        let target = ScVal::Symbol(ScSymbol("line_opened"));
+        assert!(
+            events
+                .filter_by_contract(&h.credit_line.address)
+                .events()
+                .iter()
+                .any(|e| match &e.body {
+                    ContractEventBody::V0(b) => b.topics.first() == Some(&target),
+                }),
+            "line_opened event must be published"
+        );
     }
 
     #[test]
