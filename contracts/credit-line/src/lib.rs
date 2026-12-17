@@ -83,8 +83,7 @@
 //! the debt visible and collectable, but it cannot force a lender to fund it.
 //!
 //! **Events.** Like `PledgeVault`, state changes publish one event with the shape
-//! `((Symbol, line), payload)`: `line_funded` from `fund`, `drawn` from `draw`, `repaid` from `repay`, `line_closed` from
-//! `close_liquidated`, `surplus_claimed` from `claim_surplus` and `undrawn_withdrawn` from
+//! `((Symbol, line), payload)`: `line_funded` from `fund`, `drawn` from `draw`, `repaid` from `repay`, `line_closed` from close_liquidated, `line_opened` from open, `surplus_claimed` from `claim_surplus` and `undrawn_withdrawn` from
 //! `withdraw_undrawn` (which moves the lender's
 //! funded exposure and so needs an on-chain trace for the console and indexer). See `README.md`'s
 //! events table for the exact topics and payloads:
@@ -609,6 +608,10 @@ impl CreditLine {
             .instance()
             .set(&DataKey::NextLineId, &(id + 1));
 
+        env.events().publish(
+            (Symbol::new(&env, "line_opened"), id),
+            (lender.clone(), borrower.clone(), asset.clone(), limit, rate_bps, cure_s),
+        );
         write_line(
             &env,
             id,
