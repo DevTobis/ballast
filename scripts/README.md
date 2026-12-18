@@ -213,3 +213,32 @@ verification change. Since #90 the code is bound once by `configure_issuer_key -
 `ballast-nav-v1:<contract>:<asset code>:<ts>:<value>` (see `contracts/README.md`). If a contract changes again and a flag stops
 matching, `stellar contract invoke --id <CID> --source admin --network local -- <fn> --help`
 against your own deployment shows the current one.
+
+## Testing the shell helpers
+
+The scripts above move funds, so their tests never run them. `scripts/test/` holds
+[bats-core](https://bats-core.readthedocs.io/) tests for the helpers inside them, starting with
+`retry()`:
+
+```
+pnpm install
+pnpm test:scripts      # same as: bats scripts/test
+```
+
+They need no Stellar CLI, no network and no real sleep: a test puts stub executables first in
+`PATH`, one of them a `sleep` that records its arguments and returns at once.
+
+To add a test:
+
+1. Put a `*.bats` file in `scripts/test/` and start it with `load test_helper`.
+2. In `setup()`, call `use_stubs` (stub `sleep`, stub directory first in `PATH`). To test a function that
+   lives in one of the scripts, call `load_function <name> <script>.sh`. It cuts the function out of
+   the script, because the scripts cannot be sourced: they run their deploy as soon as they are read.
+3. Make a command to run it against with `make_flaky <name> <n>`: it fails with status 1 (writing
+   `boom <call>` to stderr) until call number `n`, then writes `ok <call>` to stdout and exits 0
+   (`n` of 0 means never). `calls` gives the number of times it ran and `sleeps` the number of times
+   the stubbed `sleep` was called, both counted in files, so they survive `$(...)` and `run`.
+4. Use `run --separate-stderr` when the test needs stdout and stderr apart (`$output`, `$stderr`
+   and `${stderr_lines[@]}`).
+
+CI runs the same command in the `script-tests` job.

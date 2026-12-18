@@ -50,6 +50,21 @@ jobs:
       - name: Build contracts and enforce the WASM size budget
         run: scripts/check-contract-wasm-size.sh
 
+  script-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # Only the root package: the shell tests need bats and nothing else from the workspace.
+      - run: pnpm install --frozen-lockfile --filter .
+      - run: pnpm test:scripts
+
   gates:
     runs-on: ubuntu-latest
     steps:
