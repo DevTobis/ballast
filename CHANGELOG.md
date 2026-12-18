@@ -6,6 +6,13 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- `PriceGuard` implements the SEP-40 Oracle Consumer Interface, version 0.1.0 (#795): `base`, `assets`,
+  `decimals` (7), `resolution` (60 s), `price`, `prices` and `lastprice`, so protocols such as Blend can read it.
+  The view returns `None` unless the guard's status is `Ok`; Ballast's own contracts still use
+  `guarded_price`. **Breaking:** `lastprice(asset: Address) -> GuardedPrice`, an alias of `guarded_price`
+  that nothing in this repository called, is replaced by the SEP's `lastprice(asset: Asset) -> Option<PriceData>`.
+  The new `Assets` list fills as assets are configured; an asset configured before this change is listed
+  once `configure_asset` is called for it again.
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
 
