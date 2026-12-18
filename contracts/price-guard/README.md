@@ -76,6 +76,81 @@ All per-asset state is stored in Soroban persistent storage, one entry per key, 
 
 Every per-asset entry's TTL is extended (`ttl::extend_persistent`) whenever it is read or written. Queued config changes (`DataKey::PendingConfig(id)`), role changes and upgrades are persistent too. The instance entry holds only the roles, a pending admin transfer and the timelock id counter, so its size does not depend on how many assets are configured (`instance_storage_is_independent_of_asset_count_with_20_assets`).
 
+## Functions
+
+| Function | Signature | Description |
+|---|---|---|
+| `initialize` | `(env: Env, admin: Address, pauser: Address, keeper: Address, price_publisher: Address, risk: Address)` | Initialize the contract with admin roles |
+| `roles` | `(env: Env) -> Roles` | Read current roles |
+| `propose_admin` | `(env: Env, new_admin: Address)` | Queue a new admin |
+| `accept_admin` | `(env: Env)` | Apply pending admin |
+| `pending_admin` | `(env: Env) -> Option<Address>` | Read pending admin |
+| `queue_role_change` | `(env: Env, role: access::RoleKind, new_address: Address) -> u64` | Queue a role change |
+| `execute_role_change` | `(env: Env, id: u64)` | Apply queued role change |
+| `pending_role_change` | `(env: Env, id: u64) -> Option<access::PendingRoleChange>` | Read pending role change |
+| `queue_upgrade` | `(env: Env, admin: Address, new_wasm_hash: BytesN<32>) -> u64` | Queue a Wasm upgrade |
+| `cancel_upgrade` | `(env: Env, admin: Address, id: u64)` | Cancel queued upgrade |
+| `execute_upgrade` | `(env: Env, id: u64)` | Apply queued upgrade |
+| `pending_upgrade` | `(env: Env, id: u64) -> Option<upgrade::PendingUpgrade>` | Read pending upgrade state |
+| `configure_asset` | `(env: Env, admin: Address, asset: Address, price_guard: mock_price_guard::MockPriceGuardClient<'static>, &haircut_bps: u32, &thresholds: MarginThresholds)` | Configure per-asset guard thresholds and staleness bounds |
+| `configure_issuer_key` | `(env: Env, admin: Address, asset: Address, &asset_code: Bytes)` | Register an Ed25519 issuer public key for an asset |
+| `asset_code` | `(env: Env, asset: Address) -> Option<Bytes>` | Read the asset's on-chain code |
+| `configure_signature_requirement` | `(env: Env, admin: Address, asset: Address, required: bool)` | Set per-asset NAV signature requirement |
+| `configure_source` | `(env: Env, publisher: Address, asset: Address, name: Symbol, value: i128, ts: u64)` | Publish a price source (off-chain caller) |
+| `is_source_allowed` | `(env: Env, asset: Address, name: Symbol) -> bool` | Check if a source name is on the allowlist |
+| `configure_source_staleness` | `(env: Env, admin: Address, asset: Address, name: Symbol, max_staleness_s: u64)` | Set per-source max staleness override |
+| `source_staleness` | `(env: Env, asset: Address, name: Symbol) -> Option<u64>` | Read per-source max staleness |
+| `remove_source` | `(env: Env, admin: Address, asset: Address, name: Symbol)` | Remove a source from the allowlist |
+| `queue_config` | `(env: Env, admin: Address, change: ConfigChange) -> u64` | Queue a config change |
+| `cancel_config` | `(env: Env, admin: Address, id: u64)` | Cancel queued config change |
+| `execute_config` | `(env: Env, id: u64)` | Apply queued config change |
+| `pending_config` | `(env: Env, id: u64) -> Option<PendingConfigChange>` | Read pending config change |
+| `asset_config` | `(env: Env, asset: Address) -> Option<AssetGuardConfig>` | Read per-asset guard config |
+| `require_nav_signature` | `(env: Env, asset: Address) -> bool` | Check if NAV signatures are required for an asset (defaults to `true`) |
+| `issuer_pubkey` | `(env: Env, asset: Address) -> Option<BytesN<32>>` | Read the Ed25519 issuer key for an asset |
+| `halt_info` | `(env: Env, asset: Address) -> Option<HaltInfo>` | Read halt state: `(last_good: Option<i128>, pending: Option<i128>)` |
+| `last_good` | `(env: Env, asset: Address) -> Option<i128>` | Read last value that reached `Ok` |
+| `publish_nav` | `(env: Env, publisher: Address, asset: Address, value: i128, ts: u64, sig: BytesN<64>)` | Publish a signed NAV reading |
+| `publish_source` | `(env: Env, publisher: Address, asset: Address, name: Symbol, value: i128, ts: u64)` | Publish a price source reading |
+| `guarded_price` | `(env: Env, asset: Address) -> GuardedPrice` | Evaluate price status and return guarded price |
+| `lastprice` | `(env: Env, asset: Address) -> GuardedPrice` | Read-only last price view |
+
+## Status Decision Flow
+
+1. `evaluate` reads fresh sources (≥2 required) and checks band/bps agreement.
+2. **If** enough sources agree within `band_bps` **and** within `daily_move_band_bps` → `PriceStatus::Ok`.
+3. **Else if** fewer than 2 fresh sources, or sources disagree beyond `band_bps` → `PriceStatus::Degraded`.
+4. **Else if** daily move exceeds `daily_move_band_bps` → emit `halt_latched`, `status_changed(Halted)`.
+5. Operator off-chain verifies and calls `confirm_halt_cleared(risk, asset)`.
+6. `confirm_halt_cleared` clears the halt latch; next publish re-evaluates and emits `status_changed(Ok)` or `status_changed(Halted→Ok)`.
+
+## Constants
+
+| Constant | Value | Description |
+|---|---|---|
+| `MAX_FUTURE_SKEW_S` | `60` | Maximum ledger timestamp skew (seconds); readings at `now + 60s` are fresh, at `now + 61s` are refused |
+| Default `require_nav_signature` | `true` | Per-asset flag; `true` when never configured; production should leave at default once real issuer keys are set |
+| 8 sources | — | Total sources = NAV reading + 7 secondary feeds (`feed_1`..`feed_7`); `publish_nav` + 7× `publish_source` → total 8 |
+
+## Storage Keys (per-asset, persistent)
+
+| Key | Storage Type | Purpose |
+|---|---|---|
+| `DataKey::Config(Address)` | persistent | Per-asset guard config (`band_bps`, `daily_move_band_bps`, windows, staleness) |
+| `DataKey::Source(Address, Symbol)` | persistent | Source record: `(name, value, ts, observed_at)` |
+| `DataKey::SourceNames(Address)` | persistent | Allowlist of source name symbols |
+| `DataKey::NavRecord(Address)` | persistent | Latest NAV reading: `(value, ts, sig)` |
+| `DataKey::LastGood(Address)` | persistent | Last value that reached `Ok` |
+| `DataKey::RollingReference(Address)` | persistent | Rolling reference for stale detection |
+| `DataKey::RollingReferenceUpdated(Address)` | persistent | Timestamp of last reference update |
+| `DataKey::Halted(Address)` | persistent | Boolean: is the asset currently halted? |
+| `DataKey::PendingHaltValue(Address)` | persistent | Value `confirm_halt_cleared` would promote |
+| `DataKey::IssuerPubKey(Address)` | persistent | Ed25519 issuer public key (set via `configure_issuer_key`) |
+| `DataKey::RequireNavSignature(Address)` | persistent | Per-asset flag: `true` when never configured |
+| `DataKey::LastStatus(Address)` | persistent | Last emitted `PriceStatus` |
+| `DataKey::SourceAllowed(Address, Symbol)` | persistent | Source allowlist entries (issue #84) |
+| `DataKey::SourceMaxStaleness(Address, Symbol)` | persistent | Per-source max staleness windows (issue #86) |
+
 ### Migration / Redeploy Note
 
 Earlier builds kept these keys in instance storage, and this build never reads them there, so an existing deployment must be **redeployed**, not upgraded in place with `queue_upgrade`/`execute_upgrade`: after an in-place upgrade every asset reads as unconfigured, and reconfiguring it brings it back without its `LastGood` baseline, `Halted` latch or issuer key. On testnet/local, `scripts/redeploy-price-guard.sh` deploys the new contract, configures `RWA1`, registers the NAV key, requires signatures and repoints the consumers; any other asset needs `configure_asset`, `configure_issuer_key` and `configure_signature_requirement` on the new contract. See `contracts/README.md` for the full steps.
