@@ -130,6 +130,45 @@ describe("XdrOutput component", () => {
     expect(screen.getByRole("button", { name: "DONE" })).toBeTruthy();
   });
 
+  it("renders expired label, message, and DONE button when CHECK STATUS (settleTx) returns expired", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "SIGNED" } as any);
+    vi.mocked(api.submitTx).mockResolvedValue({ status: "pending", ledger: null, txHash: mockTx.txHash } as any);
+    vi.mocked(api.settleTx).mockResolvedValue({ status: "expired", ledger: null, txHash: mockTx.txHash } as any);
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "CHECK STATUS" })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "CHECK STATUS" }));
+    expect(api.settleTx).toHaveBeenCalledWith(mockSession.token, mockTx.txHash);
+
+    await waitFor(() => expect(screen.getByText(">>> EXPIRED / NEVER SIGNED")).toBeTruthy());
+    expect(screen.getByText(/never signed in time/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "DONE" })).toBeTruthy();
+  });
+
+  it("renders a generic fallback label and DONE button for unknown future statuses", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "SIGNED" } as any);
+    vi.mocked(api.submitTx).mockResolvedValue({ status: "superseded", ledger: null, txHash: mockTx.txHash } as any);
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+
+    await waitFor(() => expect(screen.getByText(">>> STATUS: SUPERSEDED")).toBeTruthy());
+    expect(screen.getByText(/unexpected transaction status/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "DONE" })).toBeTruthy();
+  });
+
   it("shows the full transaction hash", () => {
     render(
       <AuthProvider>
