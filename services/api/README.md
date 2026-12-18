@@ -3,6 +3,9 @@
 REST API for the console and for institutions. Two ways to authenticate; everything except `/healthz`, `/readyz`,
 `/v1/openapi.json`, `GET /v1/assets*` and `GET /v1/public/markets` needs one of them.
 
+For production reverse-proxy (`TRUST_PROXY`) and browser CORS (`CONSOLE_ORIGIN`) configuration behind Caddy,
+see [`deploy/README.md` (Client addresses and CORS)](../../deploy/README.md#client-addresses-and-cors).
+
 ## OpenAPI specification
 
 An OpenAPI 3.1 document is served at `GET /v1/openapi.json` (unauthenticated). It describes all transaction-building POST routes (`/v1/credit-lines`, `/v1/exit`, `/v1/repo`), documenting request body shapes, 201 response envelopes (`{ xdr, txHash, ... }`), and field formats. All monetary amounts are documented as decimal strings (representing 7-decimal fixed-point integers scaled by 10^7, matching Stellar stroop format).
