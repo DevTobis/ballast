@@ -28,6 +28,7 @@ import { registerReportRoutes } from "./routes/reports.js";
 import { registerPartyRoutes } from "./routes/parties.js";
 import { registerTxRoutes } from "./routes/tx.js";
 import { getOpenApiDocument } from "./openapi.js";
+import { serializeReply } from "./bigint-json.js";
 
 export interface BuildServerOptions {
   config?: ApiConfig;
@@ -64,6 +65,8 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     // A hop count (TRUST_PROXY=1) is accepted at runtime by Fastify but missing from its typings.
     trustProxy: (config.trustProxy ?? false) as boolean | string,
   });
+  // Before any plugin or route, so every context inherits it: on-chain amounts are bigints.
+  app.setReplySerializer(serializeReply);
 
   // Registered before auth: this is a pure JSON API (no HTML, so helmet's defaults are fine
   // as-is) that the console browser app calls cross-origin, so CORS must be locked to that one

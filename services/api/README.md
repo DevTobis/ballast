@@ -219,7 +219,7 @@ Possible statuses: `pending`, `settled`, `failed`, `expired`.
 Request amounts go through `positiveAmount` (string of digits only or safe positive integer parsed to `BigInt`).
 Zero, negative numbers, empty strings, hex strings, and unsafe floating-point numbers past `Number.MAX_SAFE_INTEGER` are rejected with 400.
 For fields where zero is legal (e.g. `repoTradeActionSchema.contractTradeId`), `nonNegativeAmount` is used.
-Responses that touch on-chain values serialise `BigInt` fields as plain integer-digit strings via `bigint-json.ts`.
+Responses that touch on-chain values serialise `BigInt` fields as plain integer-digit strings (see [The BigInt JSON serialiser](#the-bigint-json-serialiser)).
 Routes that return raw database rows (positions, reports, webhook payloads) return decimal strings
 instead. The two forms look different and must not be mixed without conversion.
 
@@ -280,8 +280,11 @@ decimalStringToScaled("123.4567890"); // 1234567890n
 
 ### The BigInt JSON serialiser
 
-`bigint-json.ts` installs `BigInt.prototype.toJSON` to emit every `BigInt` as its plain
-integer-digit string. This means `10000000n` becomes `"10000000"`, **not** `"1.0000000"`.
+`buildServer` sets a reply serializer (`serializeReply` in `bigint-json.ts`) that emits every `BigInt`
+as its plain integer-digit string. This means `10000000n` becomes `"10000000"`, **not** `"1.0000000"`.
+It works the same in production and under `app.inject`, and `BigInt.prototype` is not patched, so code
+that calls `JSON.stringify` itself on a value that may hold a `BigInt` must pass `bigintReplacer`
+(the CSV report does); without it `JSON.stringify` throws.
 Decimal strings appear only where routes return raw database rows without going through a `BigInt`.
 
 ### Credit-line endpoints

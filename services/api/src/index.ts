@@ -1,4 +1,3 @@
-import "./bigint-json.js";
 import { createLogger } from "@ballast/observability";
 import { loadApiConfig } from "./config.js";
 import { buildServer } from "./server.js";
