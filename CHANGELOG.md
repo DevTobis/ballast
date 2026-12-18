@@ -17,6 +17,13 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   risk config is the only one. `scripts/deploy.sh` and `scripts/redeploy-price-guard.sh` are
   updated; an existing deployment needs PledgeVault redeployed (stored `AssetConfig` changed shape).
 
+### Security
+- `POST /v1/tx/submit` no longer echoes the raw send error, which could name the RPC host and any key in
+  its URL (#919). A failed send answers `{ error: "submission failed", reason? }`, where `reason` is the
+  network's result code; the full error is logged (it was not before: Fastify's logger is off, so
+  `request.log` wrote nothing). `GET /v1/tx/:hash` now reports a fixed message for a failed settle
+  attempt instead of the stored exception.
+
 ## 2026-10-09
 
 ### Fixed
