@@ -341,7 +341,7 @@ Decimal strings appear only where routes return raw database rows without going 
 | --- | --- | --- |
 | `GET /v1/tx/:hash` | `hash` in path | Read-only status of a built transaction (`{ txHash, kind, refId, status, ledger, error?, createdAt, settledAt }`) without touching the chain. Returns 404 for foreign or unknown transactions. |
 | `POST /v1/tx/:hash/settle` | `hash` in path | Settles an intent by checking the chain outcome and updating internal status. |
-| `POST /v1/tx/submit` | `signedXdr` in body | Submits a signed transaction envelope and waits for settlement. |
+| `POST /v1/tx/submit` | `signedXdr` in body | Submits a signed transaction envelope and waits for settlement. If the send fails it answers `502 { error: "submission failed", reason? }`: `reason` is the network's result code (`tx_bad_seq`, ...) or `try_again_later`, and is absent for any other failure. The underlying error is only logged, because it can name the RPC host. |
 
 ### Webhook event payloads
 
