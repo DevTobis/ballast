@@ -67,6 +67,15 @@ The service image builds (`docker build --target service .`) and starts: with th
 missing it exits at once with the list of what is missing, rather than booting insecurely. The full
 compose stack, TLS issuance and the console image have not been run end to end.
 
+What CI does check, on every pull request, is that the configuration is well formed:
+`scripts/check-deploy-config.sh` runs `docker compose config` on `docker-compose.yml` and on this
+directory's compose file, asserts which services each produces (with and without `--profile lending`
+and `--profile seed`), checks that every `${VARIABLE}` the compose file reads is in `.env.prod.example`,
+and runs `caddy validate` on the `Caddyfile`. It uses dummy values and a throwaway copy of this
+directory, so it needs no secrets and never reads your `.env.prod`. If you add or rename a service or a
+variable, update the expected lists at the top of that script. Passing it says the files are valid, not
+that the stack works.
+
 ## What is and is not covered
 
 - Postgres data lives in the `pgdata` volume. Back it up; nothing here does.
