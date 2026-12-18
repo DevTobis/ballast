@@ -3,6 +3,97 @@
 Proves the wiring for real, against a live Stellar network (local or testnet), rather than
 unit-test mocks.
 
+## Script index
+
+Every file in this directory, what it needs and what it changes. Read the **Money** column before
+running anything: only `deploy-mainnet-prices.sh` touches mainnet with real XLM, and it will not do
+so without `CONFIRM_MAINNET=deploy-prices`. Everything else works on `local` or `testnet`, where the
+CLI's `--fund` flag uses friendbot test funds, or only reads from mainnet. Reading prices
+(`dev-setup.sh`, `e2e-smoke.sh`, the services, `shadow-run.sh`) means querying RedStone's feeds on
+mainnet through a mainnet RPC: read-only, no key, no funds.
+
+"Default network" is what the script uses when you pass no argument. They are **not** all the same:
+the deploy half (`deploy.sh`, `configure-desks.sh`, `e2e-smoke.sh`) defaults to `local`, the half
+that runs against a deployment and the services (`dev-setup.sh`, `configure-nav-key.sh`,
+`redeploy-price-guard.sh`, `e2e-services.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh`) defaults to
+`testnet`. After `deploy.sh local`, pass `local` to the second group too.
+
+### What each file is for
+
+| File | What it does | Run as | Default network | Money |
+|---|---|---|---|---|
+| `deploy.sh` | Builds and deploys the six contracts, creates the role identities and a test RWA and USDC, wires everything, then runs `configure-nav-key.sh` and `configure-desks.sh` | `scripts/deploy.sh [network]` | `local` | Test funds only |
+| `configure-desks.sh` | Configures `ExitDesk` and `RepoDvp` (asset, USDC, float) and sets up the trustlines and test cash the exit, repo and liquidation flows need. A change that loosens an existing config is queued behind the 48h timelock instead | `scripts/configure-desks.sh [network]` | `local` | Test funds only |
+| `configure-nav-key.sh` | Registers the price publisher's Ed25519 key as the NAV attestor for the test asset and turns signature checking on in `PriceGuard` | `scripts/configure-nav-key.sh [network]` | `testnet` | Test funds only |
+| `redeploy-price-guard.sh` | Deploys a new `PriceGuard` and points everything that reads prices at it (`PledgeVault`, `CreditLine`, `ExitDesk`, `RepoDvp`, `.env`) | `scripts/redeploy-price-guard.sh [network]` | `testnet` | Test funds only |
+| `dev-setup.sh` | Turns a deployment into a runnable stack: starts Postgres in a container, writes `.env` and `apps/console/.env`, migrates and seeds | `scripts/dev-setup.sh [network]` (only `testnet` or `local`) | `testnet` | Test funds only |
+| `e2e-smoke.sh` | Contract-level happy path with real signed transactions: open, fund, pledge, price, draw, repay, release, plus a check that a stranger cannot release | `scripts/e2e-smoke.sh [network]` | `local` | Test funds only |
+| `e2e-services.sh` | The same flows through the running services (API, price-guard, keeper), plus exit desk and repo | `scripts/e2e-services.sh [network]` | `testnet` | Test funds only |
+| `e2e-liquidation.sh` | Liquidation drill: tightens the margin thresholds under the line's real LTV so the services liquidate it, then puts them back on exit | `scripts/e2e-liquidation.sh [network]` | `testnet` | Test funds only |
+| `e2e-repo-margin.sh` | Repo margin drill: margin call, cure, second call, default. Queues the restore of the thresholds behind the 48h timelock | `scripts/e2e-repo-margin.sh [network]` | `testnet` | Test funds only |
+| `deploy-mainnet-prices.sh` | Deploys only `registry` and `price-guard` to Stellar **mainnet** and registers the assets in `shadow-assets.json` | `CONFIRM_MAINNET=deploy-prices scripts/deploy-mainnet-prices.sh`, or `--dry-run`, or `--help` | `mainnet` (fixed, no argument) | **Spends real XLM** |
+| `shadow-run.sh` | Watches the real mainnet assets with the real price sources and publishes nothing; records readings in Postgres | `DATABASE_URL=... scripts/shadow-run.sh` | `mainnet` (fixed, read-only) | None, no keys |
+| `sign-nav.mjs` | Signs one `PriceGuard` NAV reading with the publisher's secret key and prints the signature as hex. Used by `e2e-smoke.sh` | `node scripts/sign-nav.mjs <secret> <contract> <asset code> <ts> <scaled value>` | none (offline) | None |
+| `real-sources.env` | Not run: sourced by `dev-setup.sh` and `e2e-smoke.sh`. Prices the test asset `RWA1` as Etherfuse's real USTRY bond: NAV from Etherfuse's public price API, oracle from RedStone's USTRY feed on **mainnet** (RedStone has no RWA feeds on testnet) | `source scripts/real-sources.env` | none | None, read-only |
+| `shadow-assets.json` | Not run: the list of real mainnet assets (`CETES`, `USTRY`, `TESOURO`: code, issuer, currency, RedStone feed). Read by `shadow-run.sh`, `deploy-mainnet-prices.sh` and the price-guard's `shadow:seed` | none | none | None |
+| `check-contract-wasm-size.sh` | Builds the six contracts and fails if any WASM is over the size budget. Run by CI | `scripts/check-contract-wasm-size.sh` | none | None |
+| `check-docker-context.sh` | Builds a throwaway image to prove `.dockerignore` keeps `.env` files out of the build context. Run by CI | `scripts/check-docker-context.sh` | none | None |
+| `check-no-mocks.sh` | Fails if mock data or a mock mode is back in code that ships. Run by CI | `scripts/check-no-mocks.sh` | none | None |
+| `README.md` | This file | | | |
+
+### What each one reads, writes and needs
+
+"Identities" are `stellar keys` identities in the CLI's own store, which is shared by every network:
+the name alone picks the key, not the name plus the network.
+
+| File | Reads | Writes | Identities | Environment | Safe to re-run |
+|---|---|---|---|---|---|
+| `deploy.sh` | `contracts/` | `.env.<network>-deploy`; new contracts on the network; the CLI identities | creates and **overwrites** `admin`, `pauser`, `keeper`, `price_publisher`, `risk`, `borrower`, `lender`, `rwa_issuer`, `usdc_issuer` | `PRICE_MAX_STALENESS_S` (default `46800`) | No: deploys everything again and replaces those nine identities, on every network |
+| `configure-desks.sh` | `.env.<network>-deploy` (must exist) | on-chain config only | `admin`, `lender`, `usdc_issuer`; needs `jq` | none | Yes, it is meant to be |
+| `configure-nav-key.sh` | `.env.<network>-deploy` (must exist) | on-chain config only | `admin`; needs `python3` | `RWA_ASSET_CODE` (default `RWA1`) | Yes |
+| `redeploy-price-guard.sh` | `.env.<network>-deploy` (must exist) | rewrites `PRICE_GUARD_CID` in `.env.<network>-deploy` and `PRICE_GUARD_CONTRACT_ID` in `.env`; a new `PriceGuard` on the network | `admin` | `PRICE_MAX_STALENESS_S` (default `46800`) | Yes, but each run deploys another `PriceGuard` and leaves the old one behind. Restart the services afterwards |
+| `dev-setup.sh` | `.env.<network>-deploy` (must exist), `.env`, `real-sources.env` | `.env`, `apps/console/.env`, a Postgres container `ballast-pg`, the database | needs `keeper` and `price_publisher` (made by `deploy.sh`); creates `payout_hop` (funded) and `ballast_sep10` if missing; needs `docker` or `podman`, `openssl`, `pnpm` | `BALLAST_PG_PORT` and `PG_DB`, below | Yes: secrets and ports already in `.env` are kept, the seed is idempotent, the container is reused |
+| `e2e-smoke.sh` | `.env.<network>-deploy` (must exist), `real-sources.env`; the Etherfuse API and the RedStone mainnet feed | on-chain state | `admin`, `lender`, `borrower`, `keeper`, `price_publisher`; creates and overwrites `attacker` | none | Yes: each run opens a new credit line |
+| `e2e-services.sh` | `.env.<network>-deploy`, `.env`; needs `pnpm dev` running | on-chain state, the database | `lender`, `borrower` (only their keys are handed to the test processes) | `API_PORT` (from `.env`, default `3000`) | Yes |
+| `e2e-liquidation.sh` | `.env.<network>-deploy`, `.env`; needs `pnpm dev` running | on-chain state, the database | `admin`, `lender`, `borrower` | `API_PORT` | Yes. The thresholds are shared by every line on the asset, so other open lines see the tightened ones while it runs |
+| `e2e-repo-margin.sh` | `.env.<network>-deploy`, `.env`; needs `pnpm dev` running | on-chain state, the database, `.e2e-repo-margin-restore.<network>` (git-ignored) | `admin`, `lender`, `borrower` | `API_PORT`; `KEEPER_REPO_MARGIN_CRON` (it warns if it is not every minute; `dev-setup.sh` sets it) | Only 48h after the last run: the threshold restore it queues must have come out of its timelock first, and the script refuses to start before that |
+| `deploy-mainnet-prices.sh` | `shadow-assets.json`; the `registry` and `price-guard` WASM, which it does **not** build: run `stellar contract build` in `contracts/` first | `.env.mainnet-deploy` (no secrets), `.env.mainnet-deploy.partial` while it runs; real contracts on mainnet | `mainnet_admin`, `mainnet_pauser`, `mainnet_keeper`, `mainnet_price_publisher`, `mainnet_risk`: must already exist and hold real XLM, the script never creates keys on mainnet (with `--dry-run` a missing one is shown as `G<name>`); needs `python3` | `CONFIRM_MAINNET=deploy-prices` (required for a live run), `RESUME_PARTIAL=1`, `ASSETS_FILE`, `PRICE_BAND_BPS` (`50`), `DAILY_MOVE_BAND_BPS` (`100`), `WINDOW_SECONDS` (`86400`), `WINDOW_MOVE_BAND_BPS` (`100`), `MAX_STALENESS_S` (`46800`), `HAIRCUT_BASE_BPS` (`500`) | No: it refuses to run while `.env.mainnet-deploy` exists. After an interrupted run it refuses until you resume with `RESUME_PARTIAL=1` or delete `.env.mainnet-deploy.partial`. `--dry-run` is always safe |
+| `shadow-run.sh` | `shadow-assets.json`, the Etherfuse API, RedStone's mainnet feeds | the database named by `DATABASE_URL` (migrations, seed, one row per reading); runs the price-guard in the foreground | none; no key is used | `DATABASE_URL` (required), `STELLAR_RPC_URL` (`https://mainnet.sorobanrpc.com`), `STELLAR_HORIZON_URL` (`https://horizon.stellar.org`), `STELLAR_SIMULATION_SOURCE` (any valid `G` address), `NODE_OPTIONS` | Yes |
+| `sign-nav.mjs` | nothing but its arguments | nothing; prints to stdout | none: the secret key is an argument, so it ends up in your shell history and the process list | none | Yes |
+| `real-sources.env` | | | | defines `REDSTONE_RPC_URL`, `REDSTONE_NETWORK_PASSPHRASE`, `REDSTONE_FEED_CONTRACT_IDS`, `ISSUER_NAV_SYMBOLS` | n/a |
+| `shadow-assets.json` | | | | | n/a |
+| `check-contract-wasm-size.sh` | `contracts/` | `contracts/target/` (the build), and `$GITHUB_STEP_SUMMARY` in CI | none | `WASM_SIZE_BUDGET_BYTES` (a positive integer, default `102400`); needs the `stellar` CLI and the `wasm32v1-none` Rust target | Yes |
+| `check-docker-context.sh` | the repo as a Docker build context | a throwaway image `ballast-test-ctx` and `Dockerfile.test-ctx`, both removed afterwards | none; calls `docker` directly | none | Yes, **but not in a working copy that holds real secrets**: it touches `.env`, `.env.testnet-deploy`, `deploy/.env.prod` and `apps/console/.env` and then runs `rm -f` on all four when it finishes, so any that already held real values are deleted. Run it in a fresh clone, as CI does |
+| `check-no-mocks.sh` | `apps/*/src`, `services/*/src`, `packages/*/src`, `scripts`, `deploy`, `.env.example`, `docker-compose.yml` | nothing | none | none | Yes |
+
+### The two environment variables of `dev-setup.sh`
+
+- **`BALLAST_PG_PORT`** (default `5432`): the host port the Postgres container `ballast-pg` is published
+  on. It matters when the container is created, and the script writes it into `DATABASE_URL` in `.env`
+  every time. If `ballast-pg` already exists on another port, the new value is written but the
+  container is not changed. Removing the container (`docker rm -f ballast-pg`, or `podman`) and running
+  the script again fixes that, but the container has no volume, so **that deletes every database in
+  it**.
+- **`PG_DB`** (default `ballast`): the database inside that container. A fresh testnet deployment has new
+  contract ids, so give it a new database rather than reusing one that holds the old ids:
+  `PG_DB=ballast_2 scripts/dev-setup.sh testnet`. The old database is left as it was, and the new
+  one is created if it is missing.
+
+### CLI identities, in one place
+
+| Identity | Made by | Used by |
+|---|---|---|
+| `admin` | `deploy.sh` | `configure-desks.sh`, `configure-nav-key.sh`, `redeploy-price-guard.sh`, `e2e-smoke.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh` |
+| `pauser`, `risk` | `deploy.sh` | their addresses are written to `.env.<network>-deploy` and given their roles; no other script signs with them |
+| `keeper` | `deploy.sh` | `e2e-smoke.sh`; `dev-setup.sh` copies its secret into `.env` for the keeper service |
+| `price_publisher` | `deploy.sh` | `e2e-smoke.sh` (signs with `sign-nav.mjs`); `dev-setup.sh` copies its secret into `.env` for the price-guard service |
+| `lender`, `borrower` | `deploy.sh` | `configure-desks.sh` (lender), `e2e-smoke.sh`, `e2e-services.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh` |
+| `rwa_issuer`, `usdc_issuer` | `deploy.sh` | `deploy.sh`, `configure-desks.sh` (`usdc_issuer`) |
+| `payout_hop` | `dev-setup.sh`, funded | its secret goes into `.env` for the payout-hop service |
+| `ballast_sep10` | `dev-setup.sh`, not funded: it only signs SEP-10 challenges | its secret goes into `.env` |
+| `attacker` | `e2e-smoke.sh`, overwritten each run | the regression check at the end of `e2e-smoke.sh` |
+| `mainnet_admin`, `mainnet_pauser`, `mainnet_keeper`, `mainnet_price_publisher`, `mainnet_risk` | you, beforehand, funded with real XLM | `deploy-mainnet-prices.sh` only |
+
 ## Prerequisites
 
 A local Stellar network (Core + Horizon + Soroban RPC + friendbot) via `stellar container start
