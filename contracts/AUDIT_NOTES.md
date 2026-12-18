@@ -426,6 +426,13 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   guarded price with no haircut, capped at the pledge; any remainder returns to the borrower. If the
   collateral is worth less than the exposure the lender takes all of it and bears the shortfall.
   No USDC moves on default.
+- **The `keeper` argument of `call_margin` and `default_close` must be the stored keeper** (#844).
+  The contract authenticated the stored keeper and then called `require_auth` on whatever address
+  the caller passed, so the argument meant nothing: a transaction carrying both signatures could
+  name any address. It is now compared with the stored keeper, like the admin argument elsewhere,
+  and a mismatch panics with `repo-dvp: keeper argument mismatch`. This does not change who is
+  allowed to act, only what a transaction has to say. Nothing in this repository calls these two
+  functions off-chain yet; a keeper client must pass the keeper's own address.
 - **Margin and maturity semantics.** What each value and path actually means, and what follows:
   - **`margin_call_amount` is a value shortfall, not a unit count.** `call_margin` sets it to
     `max(0, exposure * 10_000 / margin_call_bps - collateral_value)`, where `collateral_value` is
