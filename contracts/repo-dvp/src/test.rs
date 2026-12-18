@@ -3369,3 +3369,41 @@ mod config_timelock {
         );
     }
 }
+
+/// The failure tables in `README.md` are what integrators read to map a panic to an error of their
+/// own, so every message in `lib.rs` has to be in them. A message that is renamed, or added without
+/// a row, fails here instead of silently breaking a service that matches on the old text.
+#[test]
+fn readme_lists_every_panic_message() {
+    let source = include_str!("lib.rs");
+    // Everything before the `#[cfg(test)]` module declaration is contract code.
+    let source = source.split("#[cfg(test)]").next().unwrap();
+    let readme = include_str!("../README.md");
+
+    let mut missing = std::vec::Vec::new();
+    let mut checked = 0;
+    for line in source.lines() {
+        let line = line.trim_start();
+        if line.starts_with("//") {
+            continue;
+        }
+        // The text between each pair of double quotes on a line: a string literal.
+        for literal in line.split('"').skip(1).step_by(2) {
+            if literal.starts_with("repo-dvp: ") {
+                checked += 1;
+                if !readme.contains(literal) {
+                    missing.push(literal);
+                }
+            }
+        }
+    }
+
+    assert!(
+        checked > 20,
+        "found only {checked} messages: has the message prefix changed?"
+    );
+    assert!(
+        missing.is_empty(),
+        "README.md does not list these messages: {missing:#?}"
+    );
+}
