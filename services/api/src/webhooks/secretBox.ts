@@ -1,8 +1,32 @@
 /**
- * AES-256-GCM for the per-subscription signing secrets stored in `webhook_subscription`. The
- * secret has to be recoverable (it signs every delivery), so it can't be hashed; encrypting it
- * with a key that lives only in the API's environment keeps a leaked database dump from handing
- * out working signing secrets.
+ * AES-256-GCM encryption for the HMAC secrets this API has to be able to read back. Both kinds sign
+ * something, so they cannot be hashed; encrypting them with a key that lives only in the API's
+ * environment keeps a leaked database dump from handing out working secrets.
+ *
+ * Despite the folder, webhooks are only one of its two users. Each has its own key:
+ *
+ * | Secret | Stored in | Key | Encrypted by | Decrypted by |
+ * | --- | --- | --- | --- | --- |
+ * | A webhook subscription's signing secret | `webhook_subscription.secret_ciphertext` | `WEBHOOK_SECRET_KEY` | `routes/webhooks.ts` | `webhooks/outbox.ts`, to sign each delivery |
+ * | An institution API key's secret | `party_api_key.secret_ciphertext` | `API_KEY_SECRET_KEY` | `routes/api-keys.ts` | `apiKeys.ts`, to check a request's signature |
+ *
+ * A key is 32 bytes given as 64 hex characters (`openssl rand -hex 32`). The two are separate
+ * settings; nothing requires them to differ, but they should, so that one leaking does not expose
+ * the other kind of secret.
+ *
+ * **Stored format:** `iv.tag.ciphertext`, three base64 strings joined by dots.
+ *
+ * - `iv`: 12 random bytes, new for every encryption.
+ * - `tag`: the 16-byte GCM authentication tag. `encryptSecret` always writes 16 bytes;
+ *   `decryptSecret` does not itself require that length.
+ * - `ciphertext`: the UTF-8 secret, encrypted; the same number of bytes as the secret.
+ *
+ * No additional authenticated data (AAD) is used, so a value is not bound to its row: a ciphertext
+ * copied to another row of the same kind decrypts there.
+ *
+ * **Key rotation is not supported.** The format carries no key id or version, and only one key per
+ * kind is configured. After changing a key, every secret of that kind fails to decrypt: webhook
+ * subscriptions have to be deleted and created again, and API keys issued again.
  */
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
