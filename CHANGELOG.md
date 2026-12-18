@@ -17,6 +17,13 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   risk config is the only one. `scripts/deploy.sh` and `scripts/redeploy-price-guard.sh` are
   updated; an existing deployment needs PledgeVault redeployed (stored `AssetConfig` changed shape).
 
+### Fixed
+- `PriceGuard` no longer lets one huge reading block later publishes (#783). `publish_nav` and
+  `publish_source` reject a price above `MAX_PRICE` (10^9 in 7-decimal fixed point), and the band,
+  daily-move and window checks use `checked_mul`, treating an unrepresentable deviation as outside
+  the band (`Degraded` or `Halted`) instead of reverting. This is an upgrade-only change to
+  `price-guard`; a deployed contract keeps the old behaviour until it is upgraded.
+
 ## 2026-10-09
 
 ### Fixed
