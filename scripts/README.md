@@ -198,8 +198,27 @@ recent transactions, and `initialize` is checked against the contract's `roles` 
 that landed before its marker was written is recognised, and a contract someone else initialized
 first is refused. The remaining steps run again on resume if they were killed before their marker
 was written. The publisher's NAV attestor key is decoded (version and checksum checked) before
-anything is deployed, and the run stops if that fails. On success the partial file is removed and
-`.env.mainnet-deploy` has the same format as before.
+anything is deployed, and the run stops if that fails. On success the partial file is removed and `.env.mainnet-deploy` is written with contract IDs, role
+addresses, and build provenance (`GIT_COMMIT`, `GIT_DIRTY`, `STELLAR_CLI_VERSION`, and
+`WASM_SHA256_<CONTRACT>`). Mainnet deployments abort if `git status --porcelain` is non-empty unless
+`ALLOW_DIRTY=1` is explicitly set; wasm hashes are printed before the first transaction is sent so
+they can be compared against a CI build artifact.
+
+### Verifying deployed contract hashes
+
+Both `scripts/deploy.sh` and `scripts/deploy-mainnet-prices.sh` record `GIT_COMMIT`, `GIT_DIRTY`,
+`STELLAR_CLI_VERSION`, and a `WASM_SHA256_<CONTRACT>` entry for every deployed contract in
+`.env.<network>-deploy`. To verify that an on-chain contract matches the recorded hash:
+
+```bash
+source .env.mainnet-deploy   # or .env.testnet-deploy
+stellar contract fetch --id "$PRICE_GUARD_CID" --network "$NETWORK" --out-file /tmp/price-guard.wasm
+sha256sum /tmp/price-guard.wasm
+echo "$WASM_SHA256_PRICE_GUARD  expected"
+```
+
+Repeat for `REGISTRY_CID` / `WASM_SHA256_REGISTRY` (and the remaining contracts for `deploy.sh`
+deployments).
 
 ## If a CLI flag doesn't match
 
