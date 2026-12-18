@@ -122,6 +122,13 @@ the paying party grants in a call it signs:
   maturity. The sum is tracked per borrower, added on settle and released on `unwind` /
   `default_close`, so one trade's re-approval never strands another trade's unwind. A non-borrower
   `unwind` spends that trade's share with `transfer_from`.
+  What is left in the live allowance when a trade closes depends on who signed (#843). A
+  **borrower-signed `unwind`** cuts it to the sum still owed on the borrower's other settled trades
+  (zero when there are none), with an `approve` the borrower authorizes as part of the same call; a
+  client gets it by simulating the transaction. A **lender or keeper `unwind`** spends only what the
+  trade owed, and **`default_close` / `default_at_maturity`** spend nothing, and the borrower signs
+  none of those, so the unspent part of the ceiling stays until the next settle, a borrower-signed
+  `unwind`, or expiry. The borrower can clear it at any time with `approve` on the USDC token.
 
 ## Margin and default maths
 
