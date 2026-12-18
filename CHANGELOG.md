@@ -17,6 +17,13 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   risk config is the only one. `scripts/deploy.sh` and `scripts/redeploy-price-guard.sh` are
   updated; an existing deployment needs PledgeVault redeployed (stored `AssetConfig` changed shape).
 
+### Security
+- The webhook SSRF guard refuses every block of the IANA special-purpose IPv4 registry (it missed the
+  TEST-NET ranges, 192.88.99.0/24 and others) and the IPv6 form of a private IPv4 address:
+  `https://[::ffff:127.0.0.1]/` is written `[::ffff:7f00:1]` by the URL parser, which the old check did
+  not recognise (#858). New `WEBHOOK_ALLOWED_PORTS`: a webhook URL's port must be on the list, which
+  defaults to 443 only in production and to any port elsewhere.
+
 ## 2026-10-09
 
 ### Fixed

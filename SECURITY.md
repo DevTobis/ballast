@@ -87,7 +87,8 @@ Controls that do exist in the code today (each has tests; none replaces the audi
   hash with a timestamp and a single-use nonce; keys are managed only with a session; failed attempts are
   rate-limited per address.
 - **Webhooks**: per-subscription secrets (encrypted at rest), timestamped signatures, retries with a
-  dead-letter queue, and an SSRF guard on subscription and again before every delivery.
+  dead-letter queue, and an SSRF guard on subscription and again before every delivery (private and
+  reserved addresses refused, and in production only the ports in `WEBHOOK_ALLOWED_PORTS`, 443 by default).
 - **Compliance gate**: KYB status and an OFAC SDN screen in front of the routes that take on risk
   (`services/api/README.md`); it fails closed when the list cannot be loaded.
 - **Network safety**: a service refuses to start when `STELLAR_NETWORK` and the passphrase disagree.
