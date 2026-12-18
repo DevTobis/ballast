@@ -38,6 +38,7 @@ that runs against a deployment and the services (`dev-setup.sh`, `configure-nav-
 | `shadow-assets.json` | Not run: the list of real mainnet assets (`CETES`, `USTRY`, `TESOURO`: code, issuer, currency, RedStone feed). Read by `shadow-run.sh`, `deploy-mainnet-prices.sh` and the price-guard's `shadow:seed` | none | none | None |
 | `check-contract-wasm-size.sh` | Builds the six contracts and fails if any WASM is over the size budget. Run by CI | `scripts/check-contract-wasm-size.sh` | none | None |
 | `check-docker-context.sh` | Builds a throwaway image to prove `.dockerignore` keeps `.env` files out of the build context. Run by CI | `scripts/check-docker-context.sh` | none | None |
+| `check-deploy-guard.sh` | Checks that `deploy.sh` refuses to replace an existing deployment without `--force` | `scripts/check-deploy-guard.sh` | none | None |
 | `check-no-mocks.sh` | Fails if mock data or a mock mode is back in code that ships. Run by CI | `scripts/check-no-mocks.sh` | none | None |
 | `README.md` | This file | | | |
 
@@ -64,6 +65,7 @@ the name alone picks the key, not the name plus the network.
 | `shadow-assets.json` | | | | | n/a |
 | `check-contract-wasm-size.sh` | `contracts/` | `contracts/target/` (the build), and `$GITHUB_STEP_SUMMARY` in CI | none | `WASM_SIZE_BUDGET_BYTES` (a positive integer, default `102400`); needs the `stellar` CLI and the `wasm32v1-none` Rust target | Yes |
 | `check-docker-context.sh` | the repo as a Docker build context | a throwaway image `ballast-test-ctx` and `Dockerfile.test-ctx`, both removed afterwards | none; calls `docker` directly | none | Yes, **but not in a working copy that holds real secrets**: it touches `.env`, `.env.testnet-deploy`, `deploy/.env.prod` and `apps/console/.env` and then runs `rm -f` on all four when it finishes, so any that already held real values are deleted. Run it in a fresh clone, as CI does |
+| `check-deploy-guard.sh` | a copy of `deploy.sh` in a temp directory, with a stand-in `stellar` | temp files only, removed afterwards | none | none | Yes |
 | `check-no-mocks.sh` | `apps/*/src`, `services/*/src`, `packages/*/src`, `scripts`, `deploy`, `.env.example`, `docker-compose.yml` | nothing | none | none | Yes |
 
 ### The two environment variables of `dev-setup.sh`
@@ -131,6 +133,30 @@ profiles.
 See the NOTE in `deploy.sh`'s header comment: CLI identity names (`admin`, `pauser`, etc.) aren't
 network-namespaced, so running the testnet deploy after a local one overwrites those local
 identities' keypairs.
+
+**`deploy.sh` will not do that by accident.** Each run replaces the nine role keys, and without the old
+keys the previous deployment can no longer be administered. So, before it builds or generates anything,
+the script checks whether any of the nine identities (`admin`, `pauser`, `keeper`, `price_publisher`,
+`risk`, `borrower`, `lender`, `rwa_issuer`, `usdc_issuer`) or `.env.<network>-deploy` already exists. If so
+it lists them (identities are shared by every network, so this includes ones from another network) and
+exits with status 1, having changed nothing.
+
+To go ahead anyway, pass `--force` (or set `FORCE_REDEPLOY=1`):
+
+```
+scripts/deploy.sh testnet --force
+```
+
+First it saves what is about to be lost, in the repo root:
+
+- `.env.<network>-deploy.<timestamp>.bak`: the old deploy file, moved aside
+- `.env.<network>-deploy.<timestamp>.keys.bak`: one `name=secret` line per existing identity, mode `0600`
+
+Both are ignored by git and by the Docker build context, and the secrets are never printed. Treat the keys
+file like any other secret, and delete it once you no longer need the old deployment. To get an identity
+back, add it again with `stellar keys add <name>` and the secret from that file (`stellar keys add --help`
+shows the current way to enter one). `scripts/check-deploy-guard.sh` tests all of this offline, against a
+stand-in `stellar`.
 
 Both scripts wrap every `stellar` network call in a `retry()` helper (a few attempts with a short
 backoff) - real testnet runs have shown intermittent transient TLS failures from some networks

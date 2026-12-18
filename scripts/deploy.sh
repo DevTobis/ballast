@@ -4,13 +4,20 @@
 # everything `e2e-smoke.sh` then exercises with real signed, submitted transactions.
 #
 # Usage:
-#   scripts/deploy.sh [network]
+#   scripts/deploy.sh [network] [--force]
 #
 # `network` is an optional positional argument naming any network the `stellar` CLI knows about
 # (e.g. `local` or `testnet`); it defaults to `local` when omitted. Output is written to
 # `.env.<network>-deploy` at the repo root (e.g. `.env.local-deploy` or `.env.testnet-deploy`), so
 # each network's deploy output is kept separate and e2e-smoke.sh (see its own `network` argument)
 # can pick the matching one back up.
+#
+# A redeploy abandons the previous one: every run regenerates the nine role identities, and the old
+# keys are the only way to administer the old contracts. So the script refuses to start, before it
+# changes anything, if any of those identities or `.env.<network>-deploy` already exists, and says
+# which. Pass `--force` (or set FORCE_REDEPLOY=1) to go ahead; it first moves the old deploy file to
+# `.env.<network>-deploy.<timestamp>.bak` and writes the old secret keys to
+# `.env.<network>-deploy.<timestamp>.keys.bak` (mode 0600). Both are ignored by git and Docker.
 #
 # Prerequisites:
 #   - For `local`: `stellar container start local` running (see README.md's "Local end-to-end
@@ -39,8 +46,32 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-NETWORK=${1:-local}
+NETWORK=local
+FORCE=0
+[[ "${FORCE_REDEPLOY:-}" == "1" ]] && FORCE=1
+network_given=0
+for arg in "$@"; do
+  case "$arg" in
+    --force) FORCE=1 ;;
+    -*)
+      echo "!!! unknown option: $arg (usage: scripts/deploy.sh [network] [--force])" >&2
+      exit 2
+      ;;
+    *)
+      if (( network_given )); then
+        echo "!!! more than one network given: $NETWORK and $arg" >&2
+        exit 2
+      fi
+      NETWORK=$arg
+      network_given=1
+      ;;
+  esac
+done
 OUT_FILE=".env.${NETWORK}-deploy"
+
+# The role identities this script creates. They live in the CLI's identity store by name alone, so
+# they are shared by every network.
+IDENTITIES=(admin pauser keeper price_publisher risk borrower lender rwa_issuer usdc_issuer)
 
 log() { echo ">>> $*"; }
 
@@ -61,6 +92,52 @@ sha256_file() {
     python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
   fi
 }
+
+# Refuse to replace a deployment's keys by accident. Runs before anything is built, generated or
+# written, so a refusal changes nothing.
+existing=()
+for name in "${IDENTITIES[@]}"; do
+  if stellar keys address "$name" >/dev/null 2>&1; then
+    existing+=("$name")
+  fi
+done
+if (( ${#existing[@]} > 0 )) || [[ -e "$OUT_FILE" ]]; then
+  if (( FORCE == 0 )); then
+    {
+      echo "!!! Refusing to redeploy: this would replace what already exists, and the old"
+      echo "!!! deployment could then no longer be administered (its keys would be gone)."
+      if (( ${#existing[@]} > 0 )); then
+        echo "!!! Identities that would be regenerated (shared by every network, not just $NETWORK):"
+        for name in "${existing[@]}"; do
+          echo "!!!   $name  $(stellar keys address "$name")"
+        done
+      fi
+      if [[ -e "$OUT_FILE" ]]; then
+        echo "!!! File that would be overwritten: $OUT_FILE"
+      fi
+      echo "!!! Nothing was changed. To go ahead anyway, run: scripts/deploy.sh $NETWORK --force"
+      echo "!!! (or set FORCE_REDEPLOY=1). The old keys and deploy file are backed up first."
+    } >&2
+    exit 1
+  fi
+
+  stamp=$(date +%Y%m%d-%H%M%S)
+  if (( ${#existing[@]} > 0 )); then
+    keys_backup="$OUT_FILE.$stamp.keys.bak"
+    (umask 077; : > "$keys_backup")
+    for name in "${existing[@]}"; do
+      # Assigned on its own line so a failed lookup stops the script before anything is replaced.
+      secret=$(stellar keys secret "$name")
+      printf '%s=%s\n' "$name" "$secret" >> "$keys_backup"
+    done
+    chmod 600 "$keys_backup"
+    echo ">>> --force: old secret keys saved to $keys_backup (mode 0600). Keep it safe."
+  fi
+  if [[ -e "$OUT_FILE" ]]; then
+    mv "$OUT_FILE" "$OUT_FILE.$stamp.bak"
+    echo ">>> --force: old deploy file moved to $OUT_FILE.$stamp.bak"
+  fi
+fi
 
 # Testnet RPC calls in this sandbox have shown intermittent transient TLS failures
 # ("BadRecordMac") unrelated to the contract logic itself - retry each `stellar` network call a
@@ -96,7 +173,7 @@ for c in registry price-guard pledge-vault credit-line exit-desk repo-dvp; do
 done
 
 log "Generating and funding identities"
-for name in admin pauser keeper price_publisher risk borrower lender rwa_issuer usdc_issuer; do
+for name in "${IDENTITIES[@]}"; do
   retry stellar keys generate "$name" --network "$NETWORK" --fund --overwrite -q
 done
 
