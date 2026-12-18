@@ -10,6 +10,11 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
 
 ### Changed
+- `scripts/deploy.sh` refuses to start if any of the nine role identities or `.env.<network>-deploy` already
+  exists, and says which, instead of silently regenerating the keys of the live deployment. `--force` (or
+  `FORCE_REDEPLOY=1`) goes ahead after moving the old deploy file to `.env.<network>-deploy.<timestamp>.bak`
+  and writing the old secret keys to a `0600` `.keys.bak` file. New `scripts/check-deploy-guard.sh` tests it
+  offline and runs in CI (#761).
 - **Breaking (`pledge-vault` ABI, #180):** `PledgeVault::configure_asset` now takes only
   `admin, asset, credit_line, custody_mode`; its `price_guard`, `haircut_bps` and `thresholds`
   arguments are gone, and `asset_configured` carries `(credit_line, custody_mode)`. `release`
