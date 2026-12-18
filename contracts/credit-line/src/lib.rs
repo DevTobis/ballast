@@ -1736,10 +1736,55 @@ mod test {
     }
 
     #[test]
+    fn open_assigns_sequential_ids_three() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let limit = 1_000 * PRICE_SCALE;
+        let first = try_open(&h, &h.lender, &h.borrower, &h.asset, limit, 1_000, 86_400);
+        let second = try_open(&h, &h.lender, &h.borrower, &h.asset, limit, 1_000, 86_400);
+        let third = try_open(&h, &h.lender, &h.borrower, &h.asset, limit, 1_000, 86_400);
+        assert_eq!(first, 0);
+        assert_eq!(second, first + 1);
+        assert_eq!(third, second + 1);
+    }
+
+    #[test]
+    fn open_sets_initial_line_fields() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let limit = 1_000 * PRICE_SCALE;
+        let id = try_open(&h, &h.lender, &h.borrower, &h.asset, limit, 1_000, 86_400);
+        let line = h.credit_line.line(id);
+        assert_eq!(line.funded, 0);
+        assert_eq!(line.drawn, 0);
+        assert_eq!(line.pledged_units, 0);
+        assert_eq!(line.lender, h.lender);
+        assert_eq!(line.borrower, h.borrower);
+        assert_eq!(line.asset, h.asset);
+        assert_eq!(line.status, LineStatus::Open);
+        assert_eq!(line.margin_state, MarginState::Healthy);
+        assert_eq!(line.breach_ledger, None);
+        assert_eq!(line.last_accrual_ts, h.env.ledger().timestamp());
+    }
+
+    #[test]
     #[should_panic(expected = "credit-line: limit must be positive")]
     fn open_rejects_zero_limit() {
         let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
         try_open(&h, &h.lender, &h.borrower, &h.asset, 0, 1_000, 86_400);
+    }
+
+    #[test]
+    #[should_panic(expected = "credit-line: limit must be positive")]
+    fn open_rejects_negative_limit() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        try_open(
+            &h,
+            &h.lender,
+            &h.borrower,
+            &h.asset,
+            -1,
+            1_000,
+            86_400,
+        );
     }
 
     #[test]
