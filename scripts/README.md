@@ -65,6 +65,9 @@ scripts/e2e-liquidation.sh testnet
 scripts/e2e-repo-margin.sh testnet
 ```
 
+What each drill proves, needs, takes and changes, and how to restore the margin thresholds after an
+aborted run, is in [`services/api/e2e/README.md`](../services/api/e2e/README.md).
+
 `deploy.sh` ends by calling `configure-desks.sh`, which configures `ExitDesk` (asset, spread,
 caps, a USDC float) and `RepoDvp` (cash token, asset) and sets up the trustlines and test cash the
 exit, repo and liquidation flows need. It can be re-run on its own against an existing deployment.
