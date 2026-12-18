@@ -392,8 +392,16 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   ceilings (`DataKey::BorrowerDue`) and never shortens the expiry (`accept_and_settle`, `write_borrower_due`), rather than
   this trade's ceiling alone, which would strand every earlier trade's keeper or lender `unwind`.
   The sum is released by `unwind`, `default_close` and `default_at_maturity`
-  (`release_borrower_due`), so a closed trade stops counting toward what the next settle approves. A closed trade's share also stays spendable in the live
-  allowance until the next settle or expiry (#843).
+  (`release_borrower_due`), so a closed trade stops counting toward what the next settle approves.
+  What stays in the *live* allowance depends on who signed the closing call (#843). A
+  borrower-signed `unwind` shrinks it to the sum still owed on the borrower's other settled trades,
+  zero if none (`shrink_leg2_allowance`; skipped once the allowance has expired, because the token
+  refuses a positive approval in the past). A lender's or keeper's `unwind` spends only what the
+  trade owed, and `default_close` and `default_at_maturity` spend nothing, and the borrower signs
+  none of them, so the part of the trade's ceiling that was not spent stays spendable until the
+  next settle re-approves the accurate sum, a borrower-signed `unwind`, or expiry (at most about a
+  week past maturity). It can only be spent by `unwind` of a `Settled` trade of that borrower, so
+  it is not a loss by itself, but it is larger than the borrower owes.
 - **Terms.** `propose` holds a trade's term, counted from the proposal to `maturity_at`, to its
   `kind`: 24h for intraday, 48h for overnight, 30 days for term and for open. It also refuses a
   `rate_bps` above 10,000 (100% a year). Both are checked before the lender's allowance is granted.

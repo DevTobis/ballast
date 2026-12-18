@@ -2128,6 +2128,322 @@ mod sac {
         );
     }
 
+    // ── #843: what is left of the borrower's leg-2 allowance after each way a trade closes ────
+
+    fn leg2_allowance(h: &Harness) -> i128 {
+        MockTokenClient::new(&h.env, &h.usdc).allowance(&h.cash_borrower, &h.repo)
+    }
+
+    /// What the trade will owe at leg 2, sized from settlement.
+    fn due_of(h: &Harness, id: u64) -> i128 {
+        let trade = RepoDvpClient::new(&h.env, &h.repo).trade(&id);
+        total_due(&trade, trade.settled_at.unwrap())
+    }
+
+    /// The ceiling approved for the trade, sized as if it had settled when it was proposed.
+    fn ceiling_of(h: &Harness, id: u64) -> i128 {
+        let trade = RepoDvpClient::new(&h.env, &h.repo).trade(&id);
+        total_due(&trade, trade.proposed_at)
+    }
+
+    /// Settles a trade an hour after it was proposed, so its ceiling is larger than what it owes.
+    fn settle_an_hour_late(h: &Harness, cash_amount: i128, maturity: u64) -> u64 {
+        let units = 100 * PRICE_SCALE;
+        let id = propose(h, units, cash_amount, 500, maturity);
+        MockTokenClient::new(&h.env, &h.rwa).mint(&h.cash_borrower, &units);
+        MockTokenClient::new(&h.env, &h.usdc).mint(&h.cash_lender, &cash_amount);
+        h.env
+            .ledger()
+            .set_timestamp(h.env.ledger().timestamp() + 3_600);
+        RepoDvpClient::new(&h.env, &h.repo).accept_and_settle(&h.cash_borrower, &id);
+        id
+    }
+
+    fn fund_interest(h: &Harness, amount: i128) {
+        MockTokenClient::new(&h.env, &h.usdc).mint(&h.cash_borrower, &amount);
+    }
+
+    #[test]
+    fn a_borrower_signed_unwind_leaves_no_allowance() {
+        let h = setup();
+        let maturity = h.env.ledger().timestamp() + 3_600;
+        let id = settle_new_trade(&h, 90 * PRICE_SCALE, maturity);
+        fund_interest(&h, due_of(&h, id) - 90 * PRICE_SCALE);
+        assert_eq!(leg2_allowance(&h), ceiling_of(&h, id));
+
+        h.env.ledger().set_timestamp(maturity);
+        RepoDvpClient::new(&h.env, &h.repo).unwind(&h.cash_borrower, &id);
+
+        assert_eq!(leg2_allowance(&h), 0);
+    }
+
+    #[test]
+    fn a_borrower_signed_unwind_keeps_the_allowance_the_other_trades_still_need() {
+        let h = setup();
+        let maturity = h.env.ledger().timestamp() + 3_600;
+        let first = settle_new_trade(&h, 90 * PRICE_SCALE, maturity);
+        let second = settle_new_trade(&h, 50 * PRICE_SCALE, maturity);
+        fund_interest(
+            &h,
+            due_of(&h, first) + due_of(&h, second) - 140 * PRICE_SCALE,
+        );
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+        h.env.ledger().set_timestamp(maturity);
+        repo.unwind(&h.cash_borrower, &first);
+
+        // Exactly the second trade's ceiling is left, so the keeper can still collect it...
+        assert_eq!(leg2_allowance(&h), ceiling_of(&h, second));
+        repo.unwind(&h.keeper, &second);
+        assert_eq!(repo.trade(&second).status, RepoStatus::Unwound);
+        // ...and nothing is left once it has.
+        assert_eq!(leg2_allowance(&h), 0);
+    }
+
+    #[test]
+    fn a_borrower_signed_unwind_also_clears_what_an_earlier_keeper_unwind_left_over() {
+        let h = setup();
+        let maturity = h.env.ledger().timestamp() + 7 * 86_400;
+        let first = settle_an_hour_late(&h, 90 * PRICE_SCALE, maturity);
+        let second = settle_an_hour_late(&h, 50 * PRICE_SCALE, maturity);
+        fund_interest(
+            &h,
+            due_of(&h, first) + due_of(&h, second) - 140 * PRICE_SCALE,
+        );
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+        h.env.ledger().set_timestamp(maturity);
+        repo.unwind(&h.keeper, &first);
+        // The keeper spent what the first trade owed, not its larger ceiling.
+        let left = ceiling_of(&h, first) - due_of(&h, first);
+        assert!(left > 0);
+        assert_eq!(leg2_allowance(&h), left + ceiling_of(&h, second));
+
+        repo.unwind(&h.cash_borrower, &second);
+        assert_eq!(leg2_allowance(&h), 0);
+    }
+
+    /// The limit the issue asks to document: the borrower does not sign a lender's or keeper's
+    /// `unwind`, so the part of the ceiling above what the trade owed stays spendable.
+    #[test]
+    fn a_lender_or_keeper_unwind_leaves_the_part_of_the_ceiling_above_what_was_owed() {
+        for unwinder in ["lender", "keeper"] {
+            let h = setup();
+            let maturity = h.env.ledger().timestamp() + 7 * 86_400;
+            let id = settle_an_hour_late(&h, 90 * PRICE_SCALE, maturity);
+            fund_interest(&h, due_of(&h, id) - 90 * PRICE_SCALE);
+            let expected_left = ceiling_of(&h, id) - due_of(&h, id);
+            assert!(expected_left > 0);
+
+            h.env.ledger().set_timestamp(maturity);
+            let caller = if unwinder == "lender" {
+                &h.cash_lender
+            } else {
+                &h.keeper
+            };
+            RepoDvpClient::new(&h.env, &h.repo).unwind(caller, &id);
+
+            assert_eq!(
+                leg2_allowance(&h),
+                expected_left,
+                "after the {unwinder}'s unwind"
+            );
+        }
+    }
+
+    #[test]
+    fn default_close_leaves_the_trades_whole_ceiling_in_the_allowance() {
+        let h = setup();
+        let maturity = h.env.ledger().timestamp() + 7 * 86_400;
+        let id = settle_new_trade(&h, 90 * PRICE_SCALE, maturity);
+        let ceiling = ceiling_of(&h, id);
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+        let crash = |h: &Harness| {
+            MockPriceGuardClient::new(&h.env, &h.price_guard).set_price(
+                &h.rwa,
+                &(PRICE_SCALE / 2),
+                &PriceStatus::Ok,
+                &h.env.ledger().timestamp(),
+            )
+        };
+        crash(&h);
+        repo.call_margin(&h.keeper, &id);
+        h.env
+            .ledger()
+            .set_timestamp(repo.trade(&id).cure_deadline.unwrap() + 1);
+        crash(&h);
+        repo.default_close(&h.keeper, &id);
+        assert_eq!(repo.trade(&id).status, RepoStatus::Defaulted);
+
+        // The keeper signed, not the borrower, so the allowance is as it was; only the contract's
+        // own record of what is owed has dropped to zero.
+        assert_eq!(leg2_allowance(&h), ceiling);
+        assert_eq!(
+            h.env
+                .as_contract(&h.repo, || read_borrower_due(&h.env, &h.cash_borrower)),
+            0
+        );
+    }
+
+    #[test]
+    fn default_at_maturity_leaves_the_trades_whole_ceiling_in_the_allowance() {
+        let h = setup();
+        let maturity = h.env.ledger().timestamp() + 3_600;
+        let id = settle_new_trade(&h, 100 * PRICE_SCALE, maturity);
+        let ceiling = ceiling_of(&h, id);
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+        h.env
+            .ledger()
+            .set_timestamp(maturity + repo.maturity_grace_seconds());
+        repo.default_at_maturity(&h.cash_lender, &id);
+        assert_eq!(repo.trade(&id).status, RepoStatus::Defaulted);
+
+        assert!(ceiling > 0);
+        assert_eq!(leg2_allowance(&h), ceiling);
+    }
+
+    /// The borrower signs `unwind`, so the contract's `approve` on their behalf is part of what
+    /// they authorize. A client has to include it, which a fresh simulation does.
+    #[test]
+    fn the_borrowers_unwind_authorizes_the_approve_with_the_recorded_expiry() {
+        let h = setup();
+        let maturity = h.env.ledger().timestamp() + 3_600;
+        let id = settle_new_trade(&h, 90 * PRICE_SCALE, maturity);
+        fund_interest(&h, due_of(&h, id) - 90 * PRICE_SCALE);
+        let expiry = h.env.as_contract(&h.repo, || {
+            read_borrower_due_expiry(&h.env, &h.cash_borrower)
+        });
+        assert!(expiry > h.env.ledger().sequence());
+
+        h.env.ledger().set_timestamp(maturity);
+        RepoDvpClient::new(&h.env, &h.repo).unwind(&h.cash_borrower, &id);
+
+        use soroban_sdk::testutils::{AuthorizedFunction, AuthorizedInvocation};
+        use soroban_sdk::TryFromVal;
+        fn approves(
+            env: &Env,
+            invocation: &AuthorizedInvocation,
+            out: &mut Vec<(Address, Address, i128, u32)>,
+        ) {
+            if let AuthorizedFunction::Contract((_, name, args)) = &invocation.function {
+                if name == &soroban_sdk::Symbol::new(env, "approve") {
+                    out.push((
+                        Address::try_from_val(env, &args.get(0).unwrap()).unwrap(),
+                        Address::try_from_val(env, &args.get(1).unwrap()).unwrap(),
+                        i128::try_from_val(env, &args.get(2).unwrap()).unwrap(),
+                        u32::try_from_val(env, &args.get(3).unwrap()).unwrap(),
+                    ));
+                }
+            }
+            for sub in &invocation.sub_invocations {
+                approves(env, sub, out);
+            }
+        }
+        let mut found = Vec::new();
+        for (who, invocation) in h.env.auths() {
+            if who == h.cash_borrower {
+                approves(&h.env, &invocation, &mut found);
+            }
+        }
+        assert_eq!(
+            found,
+            vec![(h.cash_borrower.clone(), h.repo.clone(), 0, expiry)],
+            "the borrower authorizes one approve of zero, with the expiry recorded at settlement"
+        );
+    }
+
+    /// With the real token: the allowance read back after a borrower-signed unwind is zero, and the
+    /// token accepted the approve.
+    #[test]
+    fn with_the_real_token_a_borrower_signed_unwind_zeroes_the_allowance() {
+        let h = setup_sac();
+        let units = 100 * PRICE_SCALE;
+        let cash_amount = 90 * PRICE_SCALE;
+        let maturity = h.env.ledger().timestamp() + 3_600;
+        let id = propose(&h, units, cash_amount, 500, maturity);
+        token::StellarAssetClient::new(&h.env, &h.rwa).mint(&h.cash_borrower, &units);
+        token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_lender, &cash_amount);
+        RepoDvpClient::new(&h.env, &h.repo).accept_and_settle(&h.cash_borrower, &id);
+        let usdc = token::Client::new(&h.env, &h.usdc);
+        assert!(usdc.allowance(&h.cash_borrower, &h.repo) > 0);
+
+        let interest = accrue_interest(cash_amount, 500, 3_600);
+        token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_borrower, &interest);
+        h.env.ledger().set_timestamp(maturity);
+        RepoDvpClient::new(&h.env, &h.repo).unwind(&h.cash_borrower, &id);
+
+        assert_eq!(usdc.allowance(&h.cash_borrower, &h.repo), 0);
+        assert_eq!(usdc.balance(&h.cash_lender), cash_amount + interest);
+    }
+
+    /// An allowance that has already expired is worth zero, and the real token refuses to approve
+    /// a positive amount that expires in the past. A borrower closing one trade while another is
+    /// still open must not be blocked by that.
+    #[test]
+    fn with_the_real_token_an_expired_allowance_does_not_block_the_borrowers_unwind() {
+        let h = setup_sac();
+        let units = 100 * PRICE_SCALE;
+        let maturity = h.env.ledger().timestamp() + 3_600;
+        let mut ids = Vec::new();
+        for cash_amount in [90 * PRICE_SCALE, 50 * PRICE_SCALE] {
+            let id = propose(&h, units, cash_amount, 500, maturity);
+            token::StellarAssetClient::new(&h.env, &h.rwa).mint(&h.cash_borrower, &units);
+            token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_lender, &cash_amount);
+            RepoDvpClient::new(&h.env, &h.repo).accept_and_settle(&h.cash_borrower, &id);
+            ids.push(id);
+        }
+        token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_borrower, &(10 * PRICE_SCALE));
+
+        h.env.ledger().set_timestamp(maturity);
+        let expiry = h.env.as_contract(&h.repo, || {
+            read_borrower_due_expiry(&h.env, &h.cash_borrower)
+        });
+        h.env.ledger().set_sequence_number(expiry + 1);
+        let usdc = token::Client::new(&h.env, &h.usdc);
+        assert_eq!(
+            usdc.allowance(&h.cash_borrower, &h.repo),
+            0,
+            "the allowance has expired"
+        );
+
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+        repo.unwind(&h.cash_borrower, &ids[0]);
+        assert_eq!(repo.trade(&ids[0]).status, RepoStatus::Unwound);
+        // The other trade is still open, and the borrower can close that one too.
+        repo.unwind(&h.cash_borrower, &ids[1]);
+        assert_eq!(repo.trade(&ids[1]).status, RepoStatus::Unwound);
+    }
+
+    /// The allowance is still spendable in the ledger it expires at (the token counts it live
+    /// through that ledger), so the borrower's unwind still zeroes it there.
+    #[test]
+    fn with_the_real_token_an_allowance_in_its_last_ledger_is_still_zeroed() {
+        let h = setup_sac();
+        let units = 100 * PRICE_SCALE;
+        let cash_amount = 90 * PRICE_SCALE;
+        let maturity = h.env.ledger().timestamp() + 3_600;
+        let id = propose(&h, units, cash_amount, 500, maturity);
+        token::StellarAssetClient::new(&h.env, &h.rwa).mint(&h.cash_borrower, &units);
+        token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_lender, &cash_amount);
+        RepoDvpClient::new(&h.env, &h.repo).accept_and_settle(&h.cash_borrower, &id);
+        token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_borrower, &(10 * PRICE_SCALE));
+        let expiry = h.env.as_contract(&h.repo, || {
+            read_borrower_due_expiry(&h.env, &h.cash_borrower)
+        });
+
+        h.env.ledger().set_timestamp(maturity);
+        h.env.ledger().set_sequence_number(expiry);
+        let usdc = token::Client::new(&h.env, &h.usdc);
+        assert!(
+            usdc.allowance(&h.cash_borrower, &h.repo) > 0,
+            "still live in its last ledger"
+        );
+
+        RepoDvpClient::new(&h.env, &h.repo).unwind(&h.cash_borrower, &id);
+        assert_eq!(usdc.allowance(&h.cash_borrower, &h.repo), 0);
+    }
+
     // ── #32: the Repos pause scope has a writer and a timelocked unpause ────
 
     fn settled_trade(h: &Harness) -> u64 {
