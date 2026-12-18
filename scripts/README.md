@@ -41,6 +41,30 @@ See the NOTE in `deploy.sh`'s header comment: CLI identity names (`admin`, `paus
 network-namespaced, so running the testnet deploy after a local one overwrites those local
 identities' keypairs.
 
+**`deploy.sh` will not do that by accident.** Each run replaces the nine role keys, and without the old
+keys the previous deployment can no longer be administered. So, before it builds or generates anything,
+the script checks whether any of the nine identities (`admin`, `pauser`, `keeper`, `price_publisher`,
+`risk`, `borrower`, `lender`, `rwa_issuer`, `usdc_issuer`) or `.env.<network>-deploy` already exists. If so
+it lists them (identities are shared by every network, so this includes ones from another network) and
+exits with status 1, having changed nothing.
+
+To go ahead anyway, pass `--force` (or set `FORCE_REDEPLOY=1`):
+
+```
+scripts/deploy.sh testnet --force
+```
+
+First it saves what is about to be lost, in the repo root:
+
+- `.env.<network>-deploy.<timestamp>.bak`: the old deploy file, moved aside
+- `.env.<network>-deploy.<timestamp>.keys.bak`: one `name=secret` line per existing identity, mode `0600`
+
+Both are ignored by git and by the Docker build context, and the secrets are never printed. Treat the keys
+file like any other secret, and delete it once you no longer need the old deployment. To get an identity
+back, add it again with `stellar keys add <name>` and the secret from that file (`stellar keys add --help`
+shows the current way to enter one). `scripts/check-deploy-guard.sh` tests all of this offline, against a
+stand-in `stellar`, and runs in CI.
+
 Both scripts wrap every `stellar` network call in a `retry()` helper (a few attempts with a short
 backoff) - real testnet runs have shown intermittent transient TLS failures from some networks
 unrelated to the contracts themselves. If a retried call reports failure but the underlying

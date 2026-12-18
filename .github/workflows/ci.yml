@@ -58,5 +58,7 @@ jobs:
         run: scripts/check-no-mocks.sh
       - name: Shell scripts parse
         run: for f in scripts/*.sh; do bash -n "$f"; done
+      - name: deploy.sh refuses to replace an existing deployment without --force
+        run: scripts/check-deploy-guard.sh
       - name: Docker build context excludes env files and secrets
         run: scripts/check-docker-context.sh
