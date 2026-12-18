@@ -6,6 +6,8 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- `PRD.md` has an "Implementation status" section: every Phase 1-3 feature and every §6.2-6.5 item marked
+  Built, Partial, Diverged or Not started, with a note and a link to the code. Version bumped to 1.1 (#748).
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
 
