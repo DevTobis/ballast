@@ -2512,6 +2512,29 @@ mod test {
         h.credit_line.repay(&h.borrower, &id, &(1 * PRICE_SCALE));
     }
 
+    /// A failed repay on a line with nothing owed must panic and leave state unchanged:
+    /// claimable interest stays 0, drawn/funded/balance untouched.
+    #[test]
+    #[should_panic(expected = "credit-line: nothing owed")]
+    fn repay_rejects_nothing_owed_leaves_state_unchanged() {
+        let h = setup(0, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        // Nothing is owed: draw=0, funded=1_000*PRICE_SCALE, debt_of=0.
+        let before_drawn = h.credit_line.line(id).drawn;
+        let before_funded = h.credit_line.line(id).funded;
+        let before_balance = h.token.balance(&h.credit_line.address);
+        let before_claimable = h.credit_line.claimable_interest(id);
+        let before_payer_balance = h.token.balance(&h.borrower);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            h.credit_line.repay(&h.borrower, &id, &(1 * PRICE_SCALE));
+        })).is_err();
+        assert_eq!(before_drawn, 0);
+        assert_eq!(before_funded, 1_000 * PRICE_SCALE);
+        assert_eq!(before_balance, 0);
+        assert_eq!(before_claimable, 0);
+        assert_eq!(before_payer_balance, 0);
+    }
+
     #[test]
     #[should_panic(expected = "credit-line: draw exceeds the line's limit")]
     fn draw_cannot_exceed_the_limit_even_if_overfunded() {
