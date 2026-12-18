@@ -138,13 +138,14 @@ pub struct PendingConfigChange {
     pub executes_at: u64,
 }
 
+/// Last published NAV reading and its Ed25519 signature, stored as an on-chain audit trail and
+/// exposed via `nav_record` so callers can inspect and re-verify the signed attestation.
 #[contracttype]
-#[derive(Clone)]
-struct NavRecord {
-    value: i128,
-    ts: u64,
-    /// Audit-trail only — see the module doc comment on why this isn't verified on-chain.
-    sig: BytesN<64>,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NavRecord {
+    pub value: i128,
+    pub ts: u64,
+    pub sig: BytesN<64>,
 }
 
 #[contracttype]
@@ -1409,6 +1410,18 @@ impl PriceGuard {
         );
 
         evaluate(&env, asset);
+    }
+
+    /// Returns the last published NAV record (value, timestamp, and Ed25519 signature) for `asset`,
+    /// or `None` if no NAV has been published yet. Allows callers to re-verify the stored signature
+    /// against the configured issuer public key.
+    pub fn nav_record(env: Env, asset: Address) -> Option<NavRecord> {
+        let key = DataKey::NavRecord(asset);
+        let record: Option<NavRecord> = env.storage().persistent().get(&key);
+        if record.is_some() {
+            ttl::extend_persistent(&env, &key);
+        }
+        record
     }
 
     /// PRD §6.4's other inputs: the independent SEP-40 feed and the last observed redemption
@@ -4537,6 +4550,42 @@ mod test {
         client.configure_source_staleness(&admin, &asset, &feed_name, &600);
         client.remove_source(&admin, &asset, &feed_name);
         assert_eq!(client.source_staleness(&asset, &feed_name), None);
+    }
+
+    #[test]
+    fn nav_record_exposes_last_published_nav_and_re_verifies_signature() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let (env, client, admin, publisher, _risk, asset) = setup_with_admin(50, 100, 3600);
+        assert_eq!(client.nav_record(&asset), None);
+
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let pubkey = BytesN::from_array(&env, &signing_key.verifying_key().to_bytes());
+        let code = asset_code(&env);
+        client.configure_issuer_key(&admin, &asset, &code, &pubkey);
+        client.configure_signature_requirement(&admin, &asset, &true);
+
+        let ts = env.ledger().timestamp();
+        let value = SCALE;
+        let msg = build_nav_message(&env, &client.address, &code, ts, value);
+        let mut msg_bytes = [0u8; 256];
+        let msg_len = msg.len() as usize;
+        msg.copy_into_slice(&mut msg_bytes[..msg_len]);
+        let sig_bytes = signing_key.sign(&msg_bytes[..msg_len]).to_bytes();
+        let sig = BytesN::from_array(&env, &sig_bytes);
+
+        client.publish_nav(&publisher, &asset, &value, &ts, &sig);
+
+        let record = client
+            .nav_record(&asset)
+            .expect("nav_record must return Some after publish_nav");
+        assert_eq!(record.value, value);
+        assert_eq!(record.ts, ts);
+        assert_eq!(record.sig, sig);
+
+        // Independently re-verify the stored signature against the issuer pubkey.
+        let recomputed = build_nav_message(&env, &client.address, &code, record.ts, record.value);
+        env.crypto().ed25519_verify(&pubkey, &recomputed, &record.sig);
     }
 
     mod invariants;
