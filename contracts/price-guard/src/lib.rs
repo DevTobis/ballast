@@ -21,6 +21,14 @@
 //! matches SEP-40's `{ price, timestamp }` closely enough that swapping the ingestion path
 //! wouldn't change `guarded_price`'s logic.
 //!
+//! **SEP-40 view.** Other protocols (Blend, Templar; PRD §14) read this contract through the
+//! Oracle Consumer Interface, SEP-40 version [`SEP40_VERSION`] (`base`, `assets`, `decimals`,
+//! `resolution`, `price`, `prices`, `lastprice`). The view answers only when the guard's status is
+//! `Ok`; for `Degraded` and `Halted` it returns `None`, so a SEP-40 consumer cannot be handed a
+//! price Ballast itself would refuse to lend against. Ballast's own contracts keep using
+//! `guarded_price`, which carries the status and the last good value. See the README for the
+//! details of each function.
+//!
 //! **`publish_nav`'s `sig` parameter — now verified on-chain.** `Address` in Soroban doesn't
 //! expose a raw public key, so this contract adds its own tiny key-registration mechanism:
 //! `configure_issuer_key` (admin-only) stores a raw Ed25519 public key per asset
@@ -86,6 +94,43 @@ use soroban_sdk::{
 
 const ISSUER_SOURCE: &str = "issuer";
 
+/// The version of the SEP-40 (Oracle Consumer Interface) text this contract follows: the
+/// "Version" line in the SEP preamble (status Draft, last updated 2023-05-13). Bump it, and
+/// re-check the functions below, when the SEP is revised.
+pub const SEP40_VERSION: &str = "0.1.0";
+
+/// Decimals of every price this contract reports: `PRICE_SCALE` is `10^SEP40_DECIMALS`.
+pub const SEP40_DECIMALS: u32 = 7;
+
+/// SEP-40 `resolution()`: the tick period in seconds, the publisher service's default cycle
+/// (`PRICE_GUARD_CRON`, every minute). A `PriceData` timestamp is trimmed to it, as the SEP asks:
+/// `floor(now / resolution) * resolution`. Like `decimals()`, it must never change once deployed.
+pub const SEP40_RESOLUTION_S: u32 = 60;
+
+/// The quote currency of every price, as a SEP-40 `Asset::Other` symbol: prices are USD per unit
+/// of the asset.
+const SEP40_BASE: &str = "USD";
+
+/// SEP-40 `Asset`. The variants and their payloads match the SEP exactly, so a consumer's own copy
+/// of the type decodes this one.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Asset {
+    /// A Stellar asset, by its Stellar Asset Contract (or token contract) address. The only kind
+    /// this contract prices.
+    Stellar(Address),
+    /// Any other asset, by name. This contract prices none of them.
+    Other(Symbol),
+}
+
+/// SEP-40 `PriceData`: a price scaled by `10^decimals()` and the time it is for.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PriceData {
+    pub price: i128,
+    pub timestamp: u64,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LastGood {
@@ -150,6 +195,9 @@ struct NavRecord {
 #[contracttype]
 enum DataKey {
     Config(Address),
+    /// Every asset that has been configured, in the order it was first configured, for SEP-40
+    /// `assets()`.
+    Assets,
     /// One raw reading per (asset, source-name) — `publish_nav`/`publish_source` overwrite the
     /// prior reading for that source each time, matching PRD §6.4's "per-source" inputs table.
     Source(Address, Symbol),
@@ -336,6 +384,51 @@ fn track_source_name(env: &Env, asset: &Address, name: &Symbol) {
         env.storage().persistent().set(&names_key, &names);
     }
     ttl::extend_persistent(env, &names_key);
+}
+
+/// Adds `asset` to the list `assets()` reports. Idempotent.
+fn track_asset(env: &Env, asset: &Address) {
+    let key = DataKey::Assets;
+    let mut assets: Vec<Address> = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(env));
+    if !assets.contains(asset) {
+        assets.push_back(asset.clone());
+        env.storage().persistent().set(&key, &assets);
+    }
+    ttl::extend_persistent(env, &key);
+}
+
+/// `ts` trimmed to the start of its SEP-40 tick.
+fn tick_of(ts: u64) -> u64 {
+    ts / SEP40_RESOLUTION_S as u64 * SEP40_RESOLUTION_S as u64
+}
+
+/// The SEP-40 reading for `asset`: the guarded price as `PriceData` when the guard says `Ok`, and
+/// `None` for everything else (unknown or non-Stellar asset, `Degraded`, `Halted`). It never
+/// traps, which an unconfigured asset would do inside `evaluate`.
+fn sep40_price(env: &Env, asset: &Asset) -> Option<PriceData> {
+    let Asset::Stellar(address) = asset else {
+        return None;
+    };
+    if !env
+        .storage()
+        .persistent()
+        .has(&DataKey::Config(address.clone()))
+    {
+        return None;
+    }
+    let guarded = evaluate(env, address.clone());
+    if guarded.status == PriceStatus::Ok {
+        Some(PriceData {
+            price: guarded.value,
+            timestamp: tick_of(guarded.ts),
+        })
+    } else {
+        None
+    }
 }
 
 fn remove_source_internal(env: &Env, asset: &Address, name: &Symbol) {
@@ -909,6 +1002,9 @@ impl PriceGuard {
             },
         );
         ttl::extend_persistent(&env, &config_key);
+        // Also for an asset configured before `assets()` existed: configuring it again with the
+        // same values is enough to list it.
+        track_asset(&env, &asset);
         let status_key = DataKey::LastStatus(asset.clone());
         env.storage().persistent().set(
             &status_key,
@@ -1463,10 +1559,79 @@ impl PriceGuard {
         evaluate(&env, asset)
     }
 
-    /// SEP-40-shaped alias, so other protocols (Blend, Templar — PRD §14) could eventually consume
-    /// this contract as a price feed. Same data as `guarded_price`.
-    pub fn lastprice(env: Env, asset: Address) -> GuardedPrice {
-        Self::guarded_price(env, asset)
+    // ---- SEP-40 (Oracle Consumer Interface), version `SEP40_VERSION` ----
+    //
+    // `guarded_price` is the full answer, with the status. These functions are the same data in the
+    // shape other protocols expect, and they answer only when the status is `Ok`.
+
+    /// SEP-40 `base`: what every price is quoted in, `Asset::Other("USD")`.
+    pub fn base(env: Env) -> Asset {
+        Asset::Other(Symbol::new(&env, SEP40_BASE))
+    }
+
+    /// SEP-40 `assets`: every configured asset, as `Asset::Stellar`, in the order it was first
+    /// configured. An asset configured before this list existed appears once `configure_asset` is
+    /// called for it again.
+    pub fn assets(env: Env) -> Vec<Asset> {
+        ttl::extend_instance(&env);
+        let key = DataKey::Assets;
+        let stored: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| Vec::new(&env));
+        if env.storage().persistent().has(&key) {
+            ttl::extend_persistent(&env, &key);
+        }
+        let mut out: Vec<Asset> = Vec::new(&env);
+        for address in stored.iter() {
+            out.push_back(Asset::Stellar(address));
+        }
+        out
+    }
+
+    /// SEP-40 `decimals`: 7, matching `PRICE_SCALE`.
+    pub fn decimals(_env: Env) -> u32 {
+        SEP40_DECIMALS
+    }
+
+    /// SEP-40 `resolution`: the tick period in seconds (`SEP40_RESOLUTION_S`).
+    pub fn resolution(_env: Env) -> u32 {
+        SEP40_RESOLUTION_S
+    }
+
+    /// SEP-40 `lastprice`: the guarded price, or `None` unless the status is `Ok`. `timestamp` is
+    /// the ledger time the sources were evaluated at (`GuardedPrice::ts` for `Ok`), trimmed to the
+    /// start of its tick as the SEP asks, so it can be up to `resolution()` seconds behind the
+    /// ledger. `Ok` already means every source was fresh, so the usual age check by a consumer
+    /// passes whenever a price is returned. `None` for an asset this contract does not price,
+    /// including every `Asset::Other`.
+    pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
+        ttl::extend_instance(&env);
+        sep40_price(&env, &asset)
+    }
+
+    /// SEP-40 `price`: the price at `timestamp`. The guard keeps no history, so this answers only
+    /// for the tick `lastprice` reports right now (any `timestamp` inside it) and is `None` for
+    /// an earlier or later one, as the SEP asks for a timestamp outside a feed's history.
+    pub fn price(env: Env, asset: Asset, timestamp: u64) -> Option<PriceData> {
+        ttl::extend_instance(&env);
+        sep40_price(&env, &asset).filter(|data| data.timestamp == tick_of(timestamp))
+    }
+
+    /// SEP-40 `prices`: the last `records` readings. The guard keeps no history, so this is a list
+    /// of the one current reading when `records` is at least 1, which is shorter than asked for
+    /// when `records` is more than 1; a consumer that averages over N records must handle that.
+    /// `None` when `records` is 0 or the status is not `Ok`.
+    pub fn prices(env: Env, asset: Asset, records: u32) -> Option<Vec<PriceData>> {
+        ttl::extend_instance(&env);
+        if records == 0 {
+            return None;
+        }
+        let data = sep40_price(&env, &asset)?;
+        let mut out: Vec<PriceData> = Vec::new(&env);
+        out.push_back(data);
+        Some(out)
     }
 
     /// Clears a sticky halt (PRD §6.4: "no liquidations until a human confirms"). A human calling
@@ -2550,6 +2715,377 @@ mod test {
         assert!(
             res.is_err(),
             "publish_source at now + MAX_FUTURE_SKEW_S + 1 must be refused"
+        );
+    }
+
+    // ---- SEP-40 (Oracle Consumer Interface) view, #795 ----
+
+    /// A minimal SEP-40 consumer, written the way a protocol that has never heard of Ballast would:
+    /// its own copy of the SEP's types and its own client for the SEP's trait, with nothing
+    /// imported from this crate. It values a position as `units * price / 10^decimals` and treats
+    /// a missing price as "do not proceed".
+    mod sep40_consumer {
+        use soroban_sdk::{
+            contract, contractclient, contractimpl, contracttype, Address, Env, Symbol, Vec,
+        };
+
+        #[contracttype]
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        pub enum Asset {
+            Stellar(Address),
+            Other(Symbol),
+        }
+
+        #[contracttype]
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        pub struct PriceData {
+            pub price: i128,
+            pub timestamp: u64,
+        }
+
+        #[contractclient(name = "OracleClient")]
+        #[allow(dead_code)]
+        pub trait PriceFeedTrait {
+            fn base(env: Env) -> Asset;
+            fn assets(env: Env) -> Vec<Asset>;
+            fn decimals(env: Env) -> u32;
+            fn resolution(env: Env) -> u32;
+            fn price(env: Env, asset: Asset, timestamp: u64) -> Option<PriceData>;
+            fn prices(env: Env, asset: Asset, records: u32) -> Option<Vec<PriceData>>;
+            fn lastprice(env: Env, asset: Asset) -> Option<PriceData>;
+        }
+
+        #[contract]
+        pub struct Consumer;
+
+        #[contractimpl]
+        impl Consumer {
+            /// The value of `units` of `asset` in the oracle's base asset, or `None` without a
+            /// fresh price.
+            pub fn value_of(
+                env: Env,
+                oracle: Address,
+                asset: Address,
+                units: i128,
+            ) -> Option<i128> {
+                let client = OracleClient::new(&env, &oracle);
+                let data = client.lastprice(&Asset::Stellar(asset))?;
+                // The staleness check the SEP tells consumers to make.
+                let age = env.ledger().timestamp().saturating_sub(data.timestamp);
+                if age > client.resolution() as u64 * 2 {
+                    return None;
+                }
+                Some(units * data.price / 10i128.pow(client.decimals()))
+            }
+
+            /// The average of the records the oracle returns (a consumer asking for three).
+            pub fn average(env: Env, oracle: Address, asset: Address) -> Option<i128> {
+                let client = OracleClient::new(&env, &oracle);
+                let records = client.prices(&Asset::Stellar(asset), &3)?;
+                let mut sum = 0i128;
+                for record in records.iter() {
+                    sum += record.price;
+                }
+                Some(sum / records.len() as i128)
+            }
+        }
+    }
+
+    use sep40_consumer::{Asset as ConsumerAsset, Consumer, ConsumerClient, OracleClient};
+
+    /// Publishes `value` from both sources at the ledger's current time.
+    fn publish_both(
+        env: &Env,
+        client: &PriceGuardClient,
+        publisher: &Address,
+        asset: &Address,
+        value: i128,
+    ) {
+        let now = env.ledger().timestamp();
+        let sig = BytesN::from_array(env, &[0u8; 64]);
+        client.publish_nav(publisher, asset, &value, &now, &sig);
+        client.publish_source(publisher, asset, &feed(env), &value, &now);
+    }
+
+    #[test]
+    fn the_sep40_constants_are_what_the_interface_reports() {
+        let (env, client, _publisher, _risk, _asset) = setup(50, 100, 3600);
+        assert_eq!(SEP40_VERSION, "0.1.0");
+        assert_eq!(client.decimals(), 7);
+        assert_eq!(10i128.pow(client.decimals()), SCALE);
+        assert_eq!(client.resolution(), 60);
+        assert_eq!(client.base(), Asset::Other(Symbol::new(&env, "USD")));
+    }
+
+    #[test]
+    fn a_timestamp_is_trimmed_to_the_start_of_its_tick() {
+        assert_eq!(tick_of(0), 0);
+        assert_eq!(tick_of(59), 0);
+        assert_eq!(tick_of(60), 60);
+        assert_eq!(tick_of(119), 60);
+        assert_eq!(tick_of(10_030), 10_020);
+        assert_eq!(tick_of(u64::MAX), u64::MAX / 60 * 60);
+    }
+
+    #[test]
+    fn assets_lists_each_configured_asset_once_in_the_order_it_was_configured() {
+        let (env, client, admin, _publisher, _risk, first) = setup_with_admin(50, 100, 3600);
+        let second = Address::generate(&env);
+        let never_configured = Address::generate(&env);
+        assert_eq!(
+            client.assets(),
+            soroban_sdk::vec![&env, Asset::Stellar(first.clone())]
+        );
+
+        client.configure_asset(
+            &admin,
+            &second,
+            &50,
+            &100,
+            &DEFAULT_WINDOW_SECONDS,
+            &DEFAULT_WINDOW_MOVE_BAND_BPS,
+            &3600,
+        );
+        // Tightening or repeating a config must not add a second entry.
+        client.configure_asset(
+            &admin,
+            &first,
+            &50,
+            &100,
+            &DEFAULT_WINDOW_SECONDS,
+            &DEFAULT_WINDOW_MOVE_BAND_BPS,
+            &3600,
+        );
+        client.configure_asset(
+            &admin,
+            &second,
+            &40,
+            &100,
+            &DEFAULT_WINDOW_SECONDS,
+            &DEFAULT_WINDOW_MOVE_BAND_BPS,
+            &3600,
+        );
+
+        assert_eq!(
+            client.assets(),
+            soroban_sdk::vec![&env, Asset::Stellar(first), Asset::Stellar(second)]
+        );
+        assert!(!client.assets().contains(Asset::Stellar(never_configured)));
+    }
+
+    #[test]
+    fn an_asset_configured_before_the_list_existed_is_listed_by_configuring_it_again() {
+        let (env, client, admin, _publisher, _risk, asset) = setup_with_admin(50, 100, 3600);
+        // The state of a contract upgraded from code without `assets()`.
+        env.as_contract(&client.address, || {
+            env.storage().persistent().remove(&DataKey::Assets);
+        });
+        assert_eq!(client.assets().len(), 0);
+
+        client.configure_asset(
+            &admin,
+            &asset,
+            &50,
+            &100,
+            &DEFAULT_WINDOW_SECONDS,
+            &DEFAULT_WINDOW_MOVE_BAND_BPS,
+            &3600,
+        );
+        assert_eq!(
+            client.assets(),
+            soroban_sdk::vec![&env, Asset::Stellar(asset)]
+        );
+    }
+
+    #[test]
+    fn lastprice_is_the_guarded_price_when_ok_and_none_otherwise() {
+        let (env, client, publisher, risk, asset) = setup(50, 100, 3600);
+        env.ledger().set_timestamp(10_030);
+        let key = Asset::Stellar(asset.clone());
+
+        // No reading yet: Degraded.
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Degraded);
+        assert_eq!(client.lastprice(&key), None);
+
+        // One source is still Degraded.
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        client.publish_nav(&publisher, &asset, &SCALE, &10_030, &sig);
+        assert_eq!(client.lastprice(&key), None);
+
+        // Two agreeing sources: Ok, with the tick the evaluation fell in.
+        client.publish_source(&publisher, &asset, &feed(&env), &SCALE, &10_030);
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Ok);
+        assert_eq!(
+            client.lastprice(&key),
+            Some(PriceData {
+                price: SCALE,
+                timestamp: 10_020
+            })
+        );
+
+        // Sources that disagree beyond the band: Degraded. A last good value exists, and the
+        // SEP-40 view still says nothing.
+        client.publish_nav(&publisher, &asset, &(SCALE + SCALE / 20), &10_030, &sig);
+        let degraded = client.guarded_price(&asset);
+        assert_eq!(
+            (degraded.status, degraded.value),
+            (PriceStatus::Degraded, SCALE)
+        );
+        assert_eq!(client.lastprice(&key), None);
+
+        // A 5% move against a 1% daily band: Halted, held at the last good value.
+        client.publish_source(
+            &publisher,
+            &asset,
+            &feed(&env),
+            &(SCALE + SCALE / 20),
+            &10_030,
+        );
+        let halted = client.guarded_price(&asset);
+        assert_eq!((halted.status, halted.value), (PriceStatus::Halted, SCALE));
+        assert_eq!(client.lastprice(&key), None);
+
+        // A human confirms the move was real: Ok again at the new price.
+        client.confirm_halt_cleared(&risk, &asset);
+        assert_eq!(
+            client.lastprice(&key),
+            Some(PriceData {
+                price: SCALE + SCALE / 20,
+                timestamp: 10_020
+            })
+        );
+    }
+
+    #[test]
+    fn the_sep40_view_is_none_for_assets_it_does_not_price_instead_of_trapping() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        env.ledger().set_timestamp(10_030);
+        publish_both(&env, &client, &publisher, &asset, SCALE);
+
+        let unknown = Asset::Stellar(Address::generate(&env));
+        let other = Asset::Other(Symbol::new(&env, "USD"));
+        let named_like_the_asset = Asset::Other(Symbol::new(&env, "RWA1"));
+        for not_priced in [unknown, other, named_like_the_asset] {
+            assert_eq!(client.lastprice(&not_priced), None);
+            assert_eq!(client.price(&not_priced, &10_030), None);
+            assert_eq!(client.prices(&not_priced, &1), None);
+        }
+        // And the configured asset is still answered.
+        assert!(client.lastprice(&Asset::Stellar(asset)).is_some());
+    }
+
+    #[test]
+    fn price_answers_for_the_current_tick_and_for_no_other() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        env.ledger().set_timestamp(10_030);
+        publish_both(&env, &client, &publisher, &asset, SCALE);
+        let key = Asset::Stellar(asset);
+        let current = Some(PriceData {
+            price: SCALE,
+            timestamp: 10_020,
+        });
+
+        assert_eq!(client.price(&key, &10_020), current);
+        assert_eq!(client.price(&key, &10_030), current);
+        assert_eq!(client.price(&key, &10_079), current);
+        assert_eq!(client.price(&key, &10_019), None, "the tick before");
+        assert_eq!(client.price(&key, &10_080), None, "the tick after");
+        assert_eq!(client.price(&key, &0), None);
+        assert_eq!(client.price(&key, &u64::MAX), None);
+    }
+
+    #[test]
+    fn price_is_none_while_the_guard_is_not_ok() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        env.ledger().set_timestamp(10_030);
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        client.publish_nav(&publisher, &asset, &SCALE, &10_030, &sig);
+        assert_eq!(client.price(&Asset::Stellar(asset), &10_030), None);
+    }
+
+    #[test]
+    fn prices_is_the_one_current_reading_when_asked_for_one_or_more() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        env.ledger().set_timestamp(10_030);
+        let key = Asset::Stellar(asset.clone());
+        assert_eq!(client.prices(&key, &3), None, "not Ok yet");
+
+        publish_both(&env, &client, &publisher, &asset, SCALE);
+        let reading = PriceData {
+            price: SCALE,
+            timestamp: 10_020,
+        };
+        assert_eq!(
+            client.prices(&key, &1),
+            Some(soroban_sdk::vec![&env, reading.clone()])
+        );
+        assert_eq!(
+            client.prices(&key, &3),
+            Some(soroban_sdk::vec![&env, reading])
+        );
+        assert_eq!(client.prices(&key, &0), None);
+    }
+
+    #[test]
+    fn a_reading_that_goes_stale_is_no_longer_returned_by_the_sep40_view() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        env.ledger().set_timestamp(10_030);
+        publish_both(&env, &client, &publisher, &asset, SCALE);
+        let key = Asset::Stellar(asset);
+        assert!(client.lastprice(&key).is_some());
+
+        env.ledger().set_timestamp(10_030 + 3_601);
+        assert_eq!(client.lastprice(&key), None);
+        assert_eq!(client.price(&key, &10_030), None);
+    }
+
+    #[test]
+    fn a_sep40_consumer_with_its_own_types_reads_the_guard() {
+        let (env, client, publisher, risk, asset) = setup(50, 100, 3600);
+        env.ledger().set_timestamp(10_030);
+        let consumer = ConsumerClient::new(&env, &env.register(Consumer, ()));
+        let oracle = OracleClient::new(&env, &client.address);
+
+        // The consumer's own client decodes every function's answer.
+        assert_eq!(oracle.decimals(), 7);
+        assert_eq!(oracle.resolution(), 60);
+        assert_eq!(
+            oracle.base(),
+            ConsumerAsset::Other(Symbol::new(&env, "USD"))
+        );
+        assert_eq!(
+            oracle.assets(),
+            soroban_sdk::vec![&env, ConsumerAsset::Stellar(asset.clone())]
+        );
+
+        // Degraded: no price, so the consumer does not proceed.
+        assert_eq!(
+            consumer.value_of(&client.address, &asset, &(250 * SCALE)),
+            None
+        );
+        assert_eq!(consumer.average(&client.address, &asset), None);
+
+        // Ok: 250 units at 1.0000000 are worth 250.0000000.
+        publish_both(&env, &client, &publisher, &asset, SCALE);
+        assert_eq!(
+            consumer.value_of(&client.address, &asset, &(250 * SCALE)),
+            Some(250 * SCALE)
+        );
+        assert_eq!(consumer.average(&client.address, &asset), Some(SCALE));
+
+        // Halted: the consumer is told nothing, although a last good value exists.
+        publish_both(&env, &client, &publisher, &asset, SCALE + SCALE / 20);
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Halted);
+        assert_eq!(
+            consumer.value_of(&client.address, &asset, &(250 * SCALE)),
+            None
+        );
+
+        // Once cleared it follows the new price.
+        client.confirm_halt_cleared(&risk, &asset);
+        assert_eq!(
+            consumer.value_of(&client.address, &asset, &(100 * SCALE)),
+            Some(105 * SCALE)
         );
     }
 
