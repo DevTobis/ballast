@@ -99,6 +99,16 @@ A match records a `compliance_check`, writes `sanctions.match` to the audit log 
 until a person reviews it. This is a strict name and address screen, so it will miss spelling variants;
 it is a first control, not a substitute for a commercial screening provider.
 
+A name matches only as a whole: the same words in any order, ignoring case, punctuation and legal-form
+words (`Ltd`, `Corp`, ...), so a short alias such as `ETA` or `BNC` is screened but a party called
+`ETA Holdings` is not a match for it. A listed name is left out of the screen only when there is nothing
+to match on: no letters or digits, a word of one or two characters, digits alone, or a single generic
+word (`BANK`, `TRADING`, a name particle such as `ABU` or `AL`). Every load logs `sanctions list loaded`
+with the number of rows, of name keys screened, of names left out and why (`skippedByReason`), and of
+listings that have no name left to screen for (`entriesWithoutScreenedName`); `SanctionsList.skipped`
+lists the names themselves. On the OFAC files of 2026-12-17 this leaves 62 of about 44,000 names out;
+the earlier rule of at least five characters left out 943 and left 119 listings with no matchable name.
+
 KYB itself is a person's decision, made outside the API:
 
 ```

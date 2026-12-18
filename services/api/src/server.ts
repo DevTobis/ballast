@@ -137,7 +137,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   });
 
   registerAuth(app, config, db);
-  if (config.complianceEnforced) registerCompliance(app, db, options.screener ?? new OfacScreener());
+  if (config.complianceEnforced) registerCompliance(app, db, options.screener ?? new OfacScreener({ log: (message, fields) => app.log.info(fields, message) }));
 
   // GET /v1/assets and /v1/assets/:id/price are public per PRD §9 (no auth required to browse
   // supported assets/prices); everything else needs a resolved partyId.
