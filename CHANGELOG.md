@@ -6,6 +6,9 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- `scripts/verify-deployment.sh [network]`: a read-only (simulation only, no funded account) check that a deployment's
+  contracts, roles, asset config, price guard, exit-desk float and repo cure window match what the deploy scripts set
+  (#751).
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
 

@@ -89,7 +89,7 @@ This is a pnpm + Turborepo monorepo:
 | `services/` | TypeScript backend services (`api`, `keeper`, `price-guard`, `issuer-gateway`, `indexer`, `ledger`, `margin-monitor`, `payout-hop`) |
 | `packages/` | Shared TypeScript packages (`db`, `domain-types`, `network-config`, `contract-clients`, `observability`, `operator-signing`) |
 | `apps/console/` | Borrower/lender web console (React) |
-| `scripts/` | Deploy (`deploy.sh`, `redeploy-price-guard.sh`, `deploy-mainnet-prices.sh`), local setup (`dev-setup.sh`), the e2e drills (`e2e-smoke.sh`, `e2e-services.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh`), and the no-mock CI gate (`check-no-mocks.sh`). See `scripts/README.md` |
+| `scripts/` | Deploy (`deploy.sh`, `redeploy-price-guard.sh`, `deploy-mainnet-prices.sh`), local setup (`dev-setup.sh`), the e2e drills (`e2e-smoke.sh`, `e2e-services.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh`), the read-only deployment check (`verify-deployment.sh`), and the no-mock CI gate (`check-no-mocks.sh`). See `scripts/README.md` |
 | `deploy/` | Single-host production compose file and Caddyfile. See `deploy/README.md` |
 
 How the pieces fit together is in [`ARCHITECTURE.md`](ARCHITECTURE.md). Every service and package has
