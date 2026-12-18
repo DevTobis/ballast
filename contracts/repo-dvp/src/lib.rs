@@ -468,6 +468,15 @@ fn require_admin_is(env: &Env, admin: &Address) {
     assert_eq!(&stored_admin, admin, "repo-dvp: admin argument mismatch");
 }
 
+/// Authenticates the stored keeper and checks it is the address the caller named, like
+/// `require_admin_is` does for the admin. Without the comparison the `keeper` argument carried no
+/// meaning: any address could be passed as long as it also signed, and a client could not rely on
+/// what a transaction said (#844).
+fn require_keeper_is(env: &Env, keeper: &Address) {
+    let stored_keeper = access::require_keeper(env);
+    assert_eq!(&stored_keeper, keeper, "repo-dvp: keeper argument mismatch");
+}
+
 /// Principal plus interest over the trade's fixed term, i.e. exactly what `unwind` moves.
 fn total_due(trade: &RepoTrade, settled_at: u64) -> i128 {
     let term_seconds = trade.maturity_at.saturating_sub(settled_at);
@@ -1255,8 +1264,7 @@ impl RepoDvp {
     ///
     /// Does not notify anyone off-chain — that is the `margin-monitor` service's job (PRD §6.5).
     pub fn call_margin(env: Env, keeper: Address, id: u64) {
-        access::require_keeper(&env);
-        keeper.require_auth();
+        require_keeper_is(&env, &keeper);
         ttl::extend_instance(&env);
 
         let mut trade = read_trade(&env, id);
@@ -1400,8 +1408,7 @@ impl RepoDvp {
     /// to the borrower. If the collateral is worth less than the exposure the lender takes all of
     /// it and bears the shortfall.
     pub fn default_close(env: Env, keeper: Address, id: u64) {
-        access::require_keeper(&env);
-        keeper.require_auth();
+        require_keeper_is(&env, &keeper);
         ttl::extend_instance(&env);
 
         let mut trade = read_trade(&env, id);
