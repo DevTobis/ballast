@@ -10,6 +10,8 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
 
 ### Changed
+- The license is now MIT everywhere it is declared: `contracts/Cargo.toml` said `UNLICENSED` (inherited by all nine
+  crates) and no `package.json` had a `license` field, while `LICENSE` and the README say MIT (#760).
 - **Breaking (`pledge-vault` ABI, #180):** `PledgeVault::configure_asset` now takes only
   `admin, asset, credit_line, custody_mode`; its `price_guard`, `haircut_bps` and `thresholds`
   arguments are gone, and `asset_configured` carries `(credit_line, custody_mode)`. `release`
