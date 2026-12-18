@@ -10,6 +10,10 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
 
 ### Changed
+- Console accessibility: every input and select in the borrower, lender, repo and exit views has an
+  accessible name (the per-line fund and withdraw fields name their line), errors are announced as
+  alerts and loading as status, the selected credit line is marked with `aria-pressed`, and inputs
+  show a focus outline. `vitest-axe` checks these views.
 - **Breaking (`pledge-vault` ABI, #180):** `PledgeVault::configure_asset` now takes only
   `admin, asset, credit_line, custody_mode`; its `price_guard`, `haircut_bps` and `thresholds`
   arguments are gone, and `asset_configured` carries `(credit_line, custody_mode)`. `release`
