@@ -8,6 +8,9 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ### Added
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
+- A bats-core harness for the shell scripts (`pnpm test:scripts`, `scripts/test/`, a new CI job),
+  with tests for the `retry()` helper: attempt count, exit status, the failure line and the stdout
+  of the final attempt. They run against stubs, so they need no Stellar CLI, network or sleeping.
 
 ### Changed
 - **Breaking (`pledge-vault` ABI, #180):** `PledgeVault::configure_asset` now takes only

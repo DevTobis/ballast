@@ -8,6 +8,9 @@ importers:
 
   .:
     devDependencies:
+      bats:
+        specifier: ^1.13.0
+        version: 1.13.0
       turbo:
         specifier: ^2.3.0
         version: 2.10.13
@@ -1929,6 +1932,10 @@ packages:
   baseline-browser-mapping@2.11.24:
     resolution: {integrity: sha512-hYrgxie335U08WqICoGqKRzV1HFXv6zdxwJE4ekCb80CM9a0SVVsN4QPwT67RraRo+9h8IATk6uxHJw7QSkdOg==}
     engines: {node: '>=6.0.0'}
+    hasBin: true
+
+  bats@1.13.0:
+    resolution: {integrity: sha512-giSYKGTOcPZyJDbfbTtzAedLcNWdjCLbXYU3/MwPnjyvDXzu6Dgw8d2M+8jHhZXSmsCMSQqCp+YBsJ603UO4vQ==}
     hasBin: true
 
   bidi-js@1.1.0:
@@ -4082,6 +4089,8 @@ snapshots:
   base64-js@1.5.1: {}
 
   baseline-browser-mapping@2.11.24: {}
+
+  bats@1.13.0: {}
 
   bidi-js@1.1.0:
     dependencies:

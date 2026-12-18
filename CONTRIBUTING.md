@@ -106,6 +106,7 @@ You do not need the whole stack running for most changes.
 | A contract | Rust and `cargo test --workspace` in `contracts/`. No network, no Docker |
 | A service or package's logic | Node, pnpm and `pnpm test`. Unit tests use test doubles and recorded fixtures |
 | The console | Node, pnpm and `pnpm --filter ./apps/console test` |
+| A shell script's helper (for example `retry()`) | Node, pnpm and `pnpm test:scripts`. The tests use stubs: no Stellar CLI, network or real sleep. See `scripts/README.md` |
 | Docs | Nothing |
 | On-chain behaviour end to end | The full stack: Stellar CLI, Docker or Podman, a funded testnet deployment, `scripts/e2e-*.sh` |
 
