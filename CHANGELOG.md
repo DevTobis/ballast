@@ -17,6 +17,11 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   risk config is the only one. `scripts/deploy.sh` and `scripts/redeploy-price-guard.sh` are
   updated; an existing deployment needs PledgeVault redeployed (stored `AssetConfig` changed shape).
 
+### Fixed
+- `RepoDvP::call_margin` and `default_close` now check that the `keeper` argument is the stored keeper
+  (#844); before, any address that also signed was accepted. A mismatch panics with
+  `repo-dvp: keeper argument mismatch`. The keeper's own flow is unchanged.
+
 ## 2026-10-09
 
 ### Fixed

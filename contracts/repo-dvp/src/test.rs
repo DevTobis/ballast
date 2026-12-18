@@ -771,6 +771,126 @@ fn rwa_balance(h: &Harness, who: &Address) -> i128 {
     MockTokenClient::new(&h.env, &h.rwa).balance(who)
 }
 
+// --- the keeper argument must be the stored keeper (#844) -------------------------------
+
+/// Every other address a transaction could name as the keeper: the parties, the other roles and a
+/// stranger. All of them sign in these tests (`mock_all_auths`), as a transaction carrying both
+/// signatures would.
+fn not_the_keeper(h: &Harness) -> Vec<Address> {
+    soroban_sdk::vec![
+        &h.env,
+        h.cash_lender.clone(),
+        h.cash_borrower.clone(),
+        h.admin.clone(),
+        h.pauser.clone(),
+        h.risk.clone(),
+        Address::generate(&h.env),
+    ]
+    .iter()
+    .collect()
+}
+
+#[test]
+#[should_panic(expected = "repo-dvp: keeper argument mismatch")]
+fn call_margin_refuses_an_address_that_is_not_the_stored_keeper() {
+    let h = setup();
+    let id = settled_under_margin(&h);
+    RepoDvpClient::new(&h.env, &h.repo).call_margin(&Address::generate(&h.env), &id);
+}
+
+#[test]
+#[should_panic(expected = "repo-dvp: keeper argument mismatch")]
+fn default_close_refuses_an_address_that_is_not_the_stored_keeper() {
+    let h = setup();
+    let id = settled_under_margin(&h);
+    let repo = RepoDvpClient::new(&h.env, &h.repo);
+    repo.call_margin(&h.keeper, &id);
+    let deadline = repo
+        .trade(&id)
+        .cure_deadline
+        .expect("cure deadline should be set");
+    h.env.ledger().set_timestamp(deadline);
+    repo.default_close(&Address::generate(&h.env), &id);
+}
+
+#[test]
+fn no_other_address_can_stand_in_for_the_keeper_and_the_refusals_change_nothing() {
+    let h = setup();
+    let id = settled_under_margin(&h);
+    let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+    for other in not_the_keeper(&h) {
+        assert!(
+            repo.try_call_margin(&other, &id).is_err(),
+            "call_margin accepted {other:?}"
+        );
+    }
+    assert!(
+        !repo.trade(&id).pending_margin_call,
+        "a refused call must not record a margin call"
+    );
+
+    // The real keeper still can, and the same goes for closing out the defaulted call.
+    repo.call_margin(&h.keeper, &id);
+    let deadline = repo
+        .trade(&id)
+        .cure_deadline
+        .expect("cure deadline should be set");
+    h.env.ledger().set_timestamp(deadline);
+    for other in not_the_keeper(&h) {
+        assert!(
+            repo.try_default_close(&other, &id).is_err(),
+            "default_close accepted {other:?}"
+        );
+    }
+    assert_eq!(repo.trade(&id).status, RepoStatus::Settled);
+    repo.default_close(&h.keeper, &id);
+    assert_eq!(repo.trade(&id).status, RepoStatus::Defaulted);
+}
+
+/// The stored keeper's own signature is still demanded by both calls, not only the equality.
+#[test]
+fn the_keeper_still_has_to_sign_call_margin_and_default_close() {
+    let h = setup();
+    let id = settled_under_margin(&h);
+    let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+    repo.call_margin(&h.keeper, &id);
+    assert!(
+        h.env.auths().iter().any(|(who, _)| who == &h.keeper),
+        "call_margin needs the keeper's auth"
+    );
+
+    let deadline = repo
+        .trade(&id)
+        .cure_deadline
+        .expect("cure deadline should be set");
+    h.env.ledger().set_timestamp(deadline);
+    repo.default_close(&h.keeper, &id);
+    assert!(
+        h.env.auths().iter().any(|(who, _)| who == &h.keeper),
+        "default_close needs the keeper's auth"
+    );
+}
+
+/// After a rotation the new keeper is the only one accepted; the old one is just another address.
+#[test]
+fn a_rotated_keeper_replaces_the_old_one() {
+    let h = setup();
+    let id = settled_under_margin(&h);
+    let repo = RepoDvpClient::new(&h.env, &h.repo);
+    let new_keeper = Address::generate(&h.env);
+    h.env.as_contract(&h.repo, || {
+        let mut roles = access::read_roles(&h.env);
+        roles.keeper = new_keeper.clone();
+        access::write_roles(&h.env, &roles);
+    });
+
+    assert!(repo.try_call_margin(&h.keeper, &id).is_err());
+    repo.call_margin(&new_keeper, &id);
+    assert!(repo.trade(&id).pending_margin_call);
+}
+
 #[test]
 fn default_close_gives_the_lender_only_what_covers_the_exposure() {
     let h = setup();
