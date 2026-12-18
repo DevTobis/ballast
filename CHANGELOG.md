@@ -10,12 +10,13 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
 
 ### Changed
-- **Breaking (`pledge-vault` ABI, #180):** `PledgeVault::configure_asset` now takes only
-  `admin, asset, credit_line, custody_mode`; its `price_guard`, `haircut_bps` and `thresholds`
-  arguments are gone, and `asset_configured` carries `(credit_line, custody_mode)`. `release`
-  checks post-release health with the new `CreditLine::ltv_after(line, new_units)`, so CreditLine's
-  risk config is the only one. `scripts/deploy.sh` and `scripts/redeploy-price-guard.sh` are
-  updated; an existing deployment needs PledgeVault redeployed (stored `AssetConfig` changed shape).
+- **PriceGuard module comment shortened:** removed historical YieldBlox exploit introduction and
+  `publish_nav` signature verification history from the module doc; current behaviour retained.
+  New function table, status decision flow, and constants table added to `contracts/price-guard/README.md`.
+  Migration / redeploy notes in README updated with per-asset persistent storage keys.
+- **(`contracts/price-guard` README):** Added function table matching `#[contractimpl]` exactly,
+  status decision flow (numbered list), constants table (`MAX_FUTURE_SKEW_S = 60`, 8 sources,
+  default `require_nav_signature = true`), and storage keys with storage type.
 
 ## 2026-10-09
 
