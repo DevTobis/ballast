@@ -91,6 +91,9 @@ Controls that do exist in the code today (each has tests; none replaces the audi
 - **Compliance gate**: KYB status and an OFAC SDN screen in front of the routes that take on risk
   (`services/api/README.md`); it fails closed when the list cannot be loaded.
 - **Network safety**: a service refuses to start when `STELLAR_NETWORK` and the passphrase disagree.
+- **Dependencies**: [`.github/workflows/security.yml`](.github/workflows/security.yml) runs `pnpm audit`,
+  `cargo audit` and `cargo deny check` weekly and on demand. Acknowledged Rust advisories are listed
+  with reasons in [`contracts/deny.toml`](contracts/deny.toml).
 - **Contracts**: the trust model and deliberate limits are written up in
   [`contracts/AUDIT_NOTES.md`](contracts/AUDIT_NOTES.md).
 
