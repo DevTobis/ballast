@@ -50,7 +50,7 @@ None of these require auth and none change guard state.
 | `issuer_pubkey(asset)` | `Option<BytesN<32>>` | Ed25519 key `publish_nav` verifies against. |
 | `require_nav_signature(asset)` | `bool` | Per-asset signature requirement flag (#95). Defaults to `true` when never configured for asset. |
 | `last_good(asset)` | `Option<i128>` | Last value that reached `Ok`; `None` if it never has. |
-| `halt_info(asset)` | `Option<HaltInfo>` | `None` unless the asset is halted. While halted, `last_good` is the baseline being held and `pending` is the value `confirm_halt_cleared` would promote. |
+| `halt_info(asset)` | `Option<HaltInfo>` | `None` unless the asset is halted. While halted, `last_good` is the baseline being held and `pending` is the value `confirm_halt_cleared` would promote: the median that tripped the halt, or a later agreed median if the price has moved back towards `last_good`. |
 
 Operators can read `halt_info` before calling `confirm_halt_cleared` to see both values.
 
