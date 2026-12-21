@@ -5,7 +5,7 @@ import type { ContractClients } from "../contract-clients.js";
 import { buildServer } from "../server.js";
 import { signSessionToken } from "../session-token.js";
 import { BACKOFF_S, MAX_ATTEMPTS, deliverDue, eventsForMarginTransition, fanOutRecentEvents } from "../webhooks/outbox.js";
-import { decryptSecret, encryptSecret } from "../webhooks/secretBox.js";
+import { decryptSecret, encryptSecret, isValidSecretKey } from "../webhooks/secretBox.js";
 import { SIGNATURE_TOLERANCE_S, signWebhook, verifyWebhook } from "../webhooks/signing.js";
 import { assertSafeWebhookUrl, isPrivateAddress } from "../webhooks/ssrf.js";
 import { createFakeDb } from "./fake-db.js";
@@ -55,6 +55,38 @@ describe("secretBox", () => {
     const flipped = Buffer.from(ct, "base64");
     flipped[0] ^= 1;
     expect(() => decryptSecret([iv, tag, flipped.toString("base64")].join("."), KEY)).toThrow();
+  });
+
+  it("validates 64-char hex keys and rejects invalid lengths, non-hex, and empty", () => {
+    expect(isValidSecretKey("a".repeat(64))).toBe(true);
+    expect(isValidSecretKey("ABCDEF0123456789".repeat(4))).toBe(true);
+    expect(isValidSecretKey("a".repeat(63))).toBe(false);
+    expect(isValidSecretKey("a".repeat(65))).toBe(false);
+    expect(isValidSecretKey("g".repeat(64))).toBe(false);
+    expect(isValidSecretKey("")).toBe(false);
+  });
+
+  it("throws on bad key in encryptSecret and uses a unique random IV per call", () => {
+    expect(() => encryptSecret("whsec-123", "bad-key")).toThrow(/64 hex characters/);
+    const first = encryptSecret("same-plaintext", KEY);
+    const second = encryptSecret("same-plaintext", KEY);
+    expect(first).not.toBe(second);
+    expect(decryptSecret(first, KEY)).toBe("same-plaintext");
+    expect(decryptSecret(second, KEY)).toBe("same-plaintext");
+  });
+
+  it("throws on malformed boxes in decryptSecret", () => {
+    expect(() => decryptSecret("", KEY)).toThrow(/malformed webhook secret/);
+    expect(() => decryptSecret("a.b", KEY)).toThrow(/malformed webhook secret/);
+    // Note: decryptSecret destructures the first 3 dot-separated parts; "a.b.c.d" passes
+    // the missing-part check and throws in createDecipheriv / setAuthTag.
+    expect(() => decryptSecret("a.b.c.d", KEY)).toThrow();
+  });
+
+  it("round-trips Unicode plaintext", () => {
+    const unicode = "whsec-🔑-héllo-世界";
+    const boxed = encryptSecret(unicode, KEY);
+    expect(decryptSecret(boxed, KEY)).toBe(unicode);
   });
 });
 
