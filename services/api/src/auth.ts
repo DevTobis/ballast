@@ -87,11 +87,15 @@ export function buildAuthHook(config: ApiConfig, db: Database) {
     }
 
     if (authHeader?.startsWith("Bearer ")) {
+      if (failureCount(request.ip) > FAILURES_PER_MINUTE) {
+        return reply.code(429).send({ error: "too many failed authentication attempts" });
+      }
       const token = authHeader.slice("Bearer ".length);
       let stellarAccount: string;
       try {
         stellarAccount = verifySessionToken(token, config.jwtSigningSecret);
       } catch {
+        failures.hit(request.ip);
         return reply.code(401).send({ error: "invalid or expired token" });
       }
       const [account] = await db
@@ -100,6 +104,7 @@ export function buildAuthHook(config: ApiConfig, db: Database) {
         .where(eq(schema.partyAccount.stellarAccount, stellarAccount))
         .limit(1);
       if (!account) {
+        failures.hit(request.ip);
         return reply.code(401).send({ error: "stellar account not linked to a known party" });
       }
       request.partyId = account.partyId;

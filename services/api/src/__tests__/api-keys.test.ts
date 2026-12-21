@@ -308,4 +308,29 @@ describe("client address behind a proxy", () => {
     const other = await app.inject({ method: "GET", url: "/v1/positions?party=x", headers: bad("198.51.100.9") });
     expect(other.statusCode).toBe(429);
   });
+
+  it("counts failed bearer-token checks in the per-address failure window without affecting valid tokens", async () => {
+    const app = buildServer({ config: { ...config, trustProxy: true }, db: keyDb().db, contracts: {} as ContractClients });
+    for (let i = 0; i < 31; i++) {
+      await app.inject({
+        method: "GET",
+        url: "/v1/positions?party=x",
+        headers: { authorization: "Bearer bad.jwt.token", "x-forwarded-for": "203.0.113.88" },
+      });
+    }
+    const locked = await app.inject({
+      method: "GET",
+      url: "/v1/positions?party=x",
+      headers: { authorization: "Bearer bad.jwt.token", "x-forwarded-for": "203.0.113.88" },
+    });
+    expect(locked.statusCode).toBe(429);
+
+    const validToken = signSessionToken(ACCOUNT, config.jwtSigningSecret);
+    const ok = await app.inject({
+      method: "GET",
+      url: `/v1/positions?party=${PARTY}`,
+      headers: { authorization: `Bearer ${validToken}`, "x-forwarded-for": "198.51.100.10" },
+    });
+    expect(ok.statusCode).toBe(200);
+  });
 });
