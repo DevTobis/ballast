@@ -6,6 +6,8 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- Optional expiry for institution API keys (`expiresInDays` on creation, `expiresAt` in the list,
+  an `x-api-key-expires-at` warning header in the last 7 days). Needs database migration `0014`.
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
 

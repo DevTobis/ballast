@@ -10,13 +10,18 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { schema, type Database } from "@ballast/db";
 import type { ApiConfig } from "../config.js";
-import { newKeyId, newKeySecret } from "../apiKeys.js";
+import { isExpired, newKeyId, newKeySecret } from "../apiKeys.js";
 import { encryptSecret, isValidSecretKey } from "../webhooks/secretBox.js";
 import { withPartyAdvisoryLock } from "../party-lock.js";
 
 const MAX_ACTIVE_KEYS_PER_PARTY = 10;
 
-const createSchema = z.object({ label: z.string().trim().min(1).max(80).optional() });
+const createSchema = z.object({
+  label: z.string().trim().min(1).max(80).optional(),
+  expiresInDays: z.number().int().min(1).max(365).optional(),
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config: ApiConfig): void {
   const sessionOnly = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -34,18 +39,22 @@ export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config:
 
     const result = await withPartyAdvisoryLock(db, request.partyId, async (tx) => {
       const mine = await tx.select().from(schema.partyApiKey).where(eq(schema.partyApiKey.partyId, request.partyId));
-      if (mine.filter((k) => k.status === "active").length >= MAX_ACTIVE_KEYS_PER_PARTY) {
+      const now = Date.now();
+      // An expired key can no longer authenticate, so it does not take up one of the slots.
+      if (mine.filter((k) => k.status === "active" && !isExpired(k.expiresAt, now)).length >= MAX_ACTIVE_KEYS_PER_PARTY) {
         return { status: 409, body: { error: `at most ${MAX_ACTIVE_KEYS_PER_PARTY} active API keys per party` } };
       }
 
       const keyId = newKeyId();
       const secret = newKeySecret();
+      const expiresAt = parsed.data.expiresInDays ? new Date(now + parsed.data.expiresInDays * DAY_MS) : null;
       await tx.insert(schema.partyApiKey).values({
         partyId: request.partyId,
         stellarAccount: request.stellarAccount!,
         keyId,
         secretCiphertext: encryptSecret(secret, config.apiKeySecretKey),
         label: parsed.data.label ?? null,
+        expiresAt,
       });
       await tx.insert(schema.auditLog).values({
         actor: request.stellarAccount!,
@@ -54,7 +63,7 @@ export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config:
       });
 
       // The secret is shown exactly once; only its ciphertext is kept.
-      return { status: 201, body: { keyId, secret, label: parsed.data.label ?? null } };
+      return { status: 201, body: { keyId, secret, label: parsed.data.label ?? null, expiresAt } };
     });
 
     return reply.code(result.status).send(result.body);
@@ -70,6 +79,7 @@ export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config:
         createdAt: k.createdAt,
         lastUsedAt: k.lastUsedAt,
         revokedAt: k.revokedAt,
+        expiresAt: k.expiresAt,
       })),
     };
   });
