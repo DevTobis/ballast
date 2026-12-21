@@ -15,7 +15,7 @@ const config = loadApiConfig();
 const db = getDb();
 const contracts = getContractClients();
 const chain = getChainGateway();
-const app = buildServer({ config, db, contracts, chain });
+const app = buildServer({ config, db, contracts, chain, logger });
 
 const SWEEP_INTERVAL_MS = Number(process.env.API_INTENT_SWEEP_MS ?? 15_000);
 let sweeping = false;
