@@ -78,6 +78,34 @@ describe("loadApiConfig", () => {
     const { JWT_SIGNING_SECRET: _omit, ...rest } = PRODUCTION_REQUIRED_ENV;
     expect(() => loadApiConfig({ ...rest, JWT_SIGNING_SECRET_FILE: "/nonexistent/secret" })).toThrowError(/JWT_SIGNING_SECRET_FILE/);
   });
+
+  it("applies defaults when only Stellar network env vars are set", () => {
+    const config = loadApiConfig(NETWORK_ENV);
+    expect(config.port).toBe(3000);
+    expect(config.sep10HomeDomain).toBe("localhost");
+    expect(config.sep10WebAuthDomain).toBe("localhost");
+    expect(config.consoleOrigin).toBe("http://localhost:5173");
+    expect(config.networkPassphrase).toBe(NETWORK_ENV.STELLAR_NETWORK_PASSPHRASE);
+  });
+
+  it("falls back sep10WebAuthDomain to sep10HomeDomain when only SEP10_HOME_DOMAIN is set", () => {
+    const config = loadApiConfig({
+      ...NETWORK_ENV,
+      SEP10_HOME_DOMAIN: "console.example.com",
+    });
+    expect(config.sep10HomeDomain).toBe("console.example.com");
+    expect(config.sep10WebAuthDomain).toBe("console.example.com");
+  });
+
+  it("keeps sep10HomeDomain and sep10WebAuthDomain independent when both are set", () => {
+    const config = loadApiConfig({
+      ...NETWORK_ENV,
+      SEP10_HOME_DOMAIN: "console.example.com",
+      SEP10_WEB_AUTH_DOMAIN: "api.example.com",
+    });
+    expect(config.sep10HomeDomain).toBe("console.example.com");
+    expect(config.sep10WebAuthDomain).toBe("api.example.com");
+  });
 });
 
 import { parseComplianceEnforced, parseTrustProxy } from "../config.js";
