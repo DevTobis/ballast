@@ -260,6 +260,28 @@ describe("runCureExpiryJob", () => {
     expect(updated).toHaveLength(0);
   });
 
+  it("errors without submitting anything when the lender has no stellar account on file", async () => {
+    const rows = fixtures([{ toState: "Liquidation", createdAt: longAgo() }]);
+    rows.set(schema.partyAccount, []);
+    const { db, inserted, updated } = makeDb(rows);
+    // Armed, past its cure window and the vault agrees on units: only the missing account stops it.
+    const c = clients(
+      { state: "Liquidation", priceStatus: "Ok" },
+      { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" },
+    );
+
+    expect(await run(db, c)).toEqual({
+      processed: 0,
+      skipped: 0,
+      errors: [{ id: "line-1", message: "no stellar account on file for lender lender-party" }],
+    });
+    expect(c.creditLine.liquidate).not.toHaveBeenCalled();
+    expect(c.vault.liquidate).not.toHaveBeenCalled();
+    expect(submitMock).not.toHaveBeenCalled();
+    expect(inserted).toHaveLength(0);
+    expect(updated).toHaveLength(0);
+  });
+
   it("records an error and books nothing when a submission fails", async () => {
     const { db, inserted } = makeDb(fixtures([{ toState: "Liquidation", createdAt: longAgo() }]));
     const c = clients({ state: "Liquidation", priceStatus: "Ok" }, { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" });
