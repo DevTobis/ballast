@@ -1311,10 +1311,11 @@ impl RepoDvp {
         }
 
         let config = read_asset_config(&env, &trade.asset);
-        let (exposure, collateral_value, state, _price) = evaluate_margin(&env, &trade, &config)
+        let (exposure, collateral_value, state, price) = evaluate_margin(&env, &trade, &config)
             .expect("repo-dvp: price is not Ok, cannot evaluate margin");
 
         let now = env.ledger().timestamp();
+        let ltv_bps = risk::ltv_bps(exposure, collateral_value);
         if matches!(state, MarginState::MarginCall | MarginState::Liquidation) {
             // The collateral value needed to bring the LTV back down to exactly the
             // margin-call threshold, minus what's actually there. This is guaranteed
@@ -1331,12 +1332,24 @@ impl RepoDvp {
                 trade.cure_deadline = Some(now + cure_grace(&env));
             }
             write_trade(&env, &trade);
-            env.events()
-                .publish((symbol_short!("mcall"), id), trade.margin_call_amount);
+            let cure_deadline = trade
+                .cure_deadline
+                .expect("repo-dvp: open margin call has no cure deadline");
+            env.events().publish(
+                (symbol_short!("mcall"), id),
+                (
+                    trade.margin_call_amount,
+                    exposure,
+                    ltv_bps,
+                    price,
+                    cure_deadline,
+                ),
+            );
         } else if trade.pending_margin_call {
             clear_margin_call(&mut trade);
             write_trade(&env, &trade);
-            env.events().publish((symbol_short!("cured"), id), 0i128);
+            env.events()
+                .publish((symbol_short!("cured"), id), (exposure, ltv_bps, price));
         }
     }
 

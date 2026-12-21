@@ -977,7 +977,16 @@ fn exact_margin_call_amount_computed_on_margin_call() {
     let expected_topics: soroban_sdk::Vec<soroban_sdk::Val> =
         (symbol_short!("mcall"), id).into_val(&h.env);
     let expected_topics_xdr: soroban_sdk::xdr::ScVec = expected_topics.into();
-    let data_val: soroban_sdk::Val = 175_000_000i128.into_val(&h.env);
+    // (amount, exposure $90, LTV 90 / 95, price $1.00, cure deadline)
+    let cure_deadline = trade.cure_deadline.unwrap();
+    let data_val: soroban_sdk::Val = (
+        175_000_000i128,
+        900_000_000i128,
+        9_473u32,
+        10_000_000i128,
+        cure_deadline,
+    )
+        .into_val(&h.env);
     let expected_data_xdr = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &data_val).unwrap();
 
     match &last.body {
@@ -1000,7 +1009,15 @@ fn exact_margin_call_amount_computed_on_margin_call() {
 
     let repo_events2 = events2.filter_by_contract(&h.repo);
     let last2 = repo_events2.events().last().expect("expected updated mcall event");
-    let data_val2: soroban_sdk::Val = 365_000_000i128.into_val(&h.env);
+    // Price $0.80: LTV 90 / 76. The deadline does not move on a repeat call.
+    let data_val2: soroban_sdk::Val = (
+        365_000_000i128,
+        900_000_000i128,
+        11_842u32,
+        8_000_000i128,
+        cure_deadline,
+    )
+        .into_val(&h.env);
     let expected_data_xdr2 = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &data_val2).unwrap();
 
     match &last2.body {
@@ -3331,9 +3348,9 @@ mod storage_lifetime {
 /// Event schemas emitted by `RepoDvp`:
 /// - `unwind`: `topics: [Symbol("unwind"), u64(trade_id)]`, `data: i128(total_due)`
 ///   Emitted when a repo is successfully unwound by repaying cash leg 2.
-/// - `mcall`: `topics: [Symbol("mcall"), u64(trade_id)]`, `data: i128(margin_call_amount)`
+/// - `mcall`: `topics: [Symbol("mcall"), u64(trade_id)]`, `data: (i128(margin_call_amount), i128(exposure), u32(ltv_bps), i128(price), u64(cure_deadline))`
 ///   Emitted when a margin call is opened or updated on an undercollateralized repo.
-/// - `cured`: `topics: [Symbol("cured"), u64(trade_id)]`, `data: i128(0)`
+/// - `cured`: `topics: [Symbol("cured"), u64(trade_id)]`, `data: (i128(exposure), u32(ltv_bps), i128(price))`
 ///   Emitted when a previously pending margin call is cleared due to collateral price recovery.
 /// - `topup`: `topics: [Symbol("topup"), u64(trade_id)]`, `data: (i128(extra_units), bool(cured))`
 ///   Emitted when a borrower deposits additional collateral units into escrow, indicating whether
@@ -3412,7 +3429,25 @@ mod indexer_events {
         assert!(trade.pending_margin_call);
         assert!(trade.margin_call_amount > 0);
 
-        assert_event(&h, &events, symbol_short!("mcall"), id, trade.margin_call_amount);
+        // Price is still $1.00 at this point in `settled_under_margin`, with no interest accrued.
+        let guarded = MockPriceGuardClient::new(&h.env, &h.price_guard)
+            .guarded_price(&h.rwa)
+            .value;
+        let exposure = 90 * PRICE_SCALE;
+        let collateral = risk::collateral_value(trade.units, guarded, 500);
+        assert_event(
+            &h,
+            &events,
+            symbol_short!("mcall"),
+            id,
+            (
+                trade.margin_call_amount,
+                exposure,
+                risk::ltv_bps(exposure, collateral),
+                guarded,
+                trade.cure_deadline.unwrap(),
+            ),
+        );
     }
 
     #[test]
@@ -3431,7 +3466,14 @@ mod indexer_events {
         let trade = repo.trade(&id);
         assert!(!trade.pending_margin_call);
 
-        assert_event(&h, &events, symbol_short!("cured"), id, 0i128);
+        // exposure $90, collateral 100 units * $2.00 * 95% = $190, so LTV is 4736 bps.
+        assert_event(
+            &h,
+            &events,
+            symbol_short!("cured"),
+            id,
+            (90 * PRICE_SCALE, 4_736u32, 2 * PRICE_SCALE),
+        );
     }
 
     #[test]
