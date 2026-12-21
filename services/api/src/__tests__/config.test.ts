@@ -1,9 +1,10 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
 import { loadApiConfig, parseMarginThresholds } from "../config.js";
+import { signSessionToken, verifySessionToken } from "../session-token.js";
 
 const VALID_SECRET = Keypair.random().secret();
 
@@ -55,11 +56,18 @@ describe("loadApiConfig", () => {
     );
   });
 
-  it("stays permissive outside production even with every secret unset", () => {
-    expect(() => loadApiConfig(NETWORK_ENV)).not.toThrow();
-    const config = loadApiConfig(NETWORK_ENV);
-    expect(config.sep10ServerSecret).toBe("");
-    expect(config.jwtSigningSecret).toBe("");
+  it("stays permissive outside production, generates an ephemeral JWT secret and warns", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const config = loadApiConfig(NETWORK_ENV);
+      expect(config.sep10ServerSecret).toBe("");
+      expect(config.jwtSigningSecret).toMatch(/^[0-9a-f]{64}$/);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/JWT_SIGNING_SECRET/));
+      const token = signSessionToken("GABCDEFTESTACCOUNT", config.jwtSigningSecret);
+      expect(verifySessionToken(token, config.jwtSigningSecret)).toBe("GABCDEFTESTACCOUNT");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("reads a secret from NAME_FILE when the variable itself is not set, trimming the newline", () => {
