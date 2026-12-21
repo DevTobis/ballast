@@ -475,3 +475,17 @@ Rust string panic messages are stripped in release Wasm builds, rendering trappe
 Where `ballast-common` raises them today: `access::read_roles` and `custody::read_custody` (`NotInitialized`); `pause::require_not_paused` (`Paused`); `access::accept_admin`, `access::execute_role_change`, `upgrade::cancel_upgrade` and `upgrade::execute_upgrade` (`NotFound`); `access::execute_role_change` and `upgrade::execute_upgrade` (`TimelockNotElapsed`); `access::require_admin_or_keeper` (`Unauthorized`). Contract-specific checks still panic with prefixed strings (for example `credit-line: ...`) until each contract adopts these codes in a follow-up. A trapped call shows the code as `Error(Contract, #<code>)`, and a `try_` client call returns it as `Err(Ok(Error::from_contract_error(<code>)))`. The codes are part of the ABI: never renumber or reuse one.
 
 
+
+## Writing contract tests
+
+Use the shared `ballast-test-utils` dev-only crate (`contracts/test-utils`) instead of duplicating
+`MockToken` or `MockPriceGuard` in individual contract test files:
+
+```toml
+[dev-dependencies]
+ballast-test-utils = { path = "../test-utils" }
+```
+
+Import `ballast_test_utils::mock_token::{MockToken, MockTokenClient}` (supports `mint`, `balance`,
+`approve` with `expiration_ledger` enforcement, `allowance`, `transfer_from`, and `transfer`) and
+`ballast_test_utils::mock_price_guard::{MockPriceGuard, MockPriceGuardClient}`.

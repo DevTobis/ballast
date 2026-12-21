@@ -10,6 +10,7 @@ members = [
     "repo-dvp",
     "integration-tests",
     "ltv-view-wire-shape",
+    "test-utils",
 ]
 
 [workspace.package]
