@@ -970,6 +970,9 @@ impl RepoDvp {
     ) -> u64 {
         cash_lender.require_auth();
         ttl::extend_instance(&env);
+        if cash_lender == cash_borrower {
+            panic!("repo-dvp: cash_lender and cash_borrower must differ");
+        }
         require_asset_enabled(&env, &asset);
         if units <= 0 {
             panic!("repo-dvp: units must be positive");

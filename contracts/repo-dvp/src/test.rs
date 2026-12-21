@@ -3369,3 +3369,21 @@ mod config_timelock {
         );
     }
 }
+
+#[test]
+#[should_panic(expected = "repo-dvp: cash_lender and cash_borrower must differ")]
+fn propose_rejects_same_lender_and_borrower() {
+    let h = setup();
+    let maturity = h.env.ledger().timestamp() + 3_600;
+    RepoDvpClient::new(&h.env, &h.repo).propose(
+        &h.cash_lender,
+        &h.cash_lender,
+        &h.rwa,
+        &(100 * PRICE_SCALE),
+        &(90 * PRICE_SCALE),
+        &500,
+        &RepoKind::Intraday,
+        &maturity,
+        &BytesN::from_array(&h.env, &[1u8; 32]),
+    );
+}
