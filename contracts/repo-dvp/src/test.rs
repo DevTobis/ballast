@@ -3369,3 +3369,55 @@ mod config_timelock {
         );
     }
 }
+
+#[test]
+fn margin_view_returns_zero_unsettled_for_proposed_unwound_trades() {
+    let h = setup();
+    let repo = RepoDvpClient::new(&h.env, &h.repo);
+    let units = 100 * PRICE_SCALE;
+    let cash_amount = 90 * PRICE_SCALE;
+    let maturity = h.env.ledger().timestamp() + 3_600;
+
+    let id = repo.propose(
+        &h.cash_lender,
+        &h.cash_borrower,
+        &h.rwa,
+        &units,
+        &cash_amount,
+        &500,
+        &RepoKind::Intraday,
+        &maturity,
+        &BytesN::from_array(&h.env, &[1u8; 32]),
+    );
+
+    // Proposed trade: must return zeroed Healthy view with settled = false.
+    let proposed_view = repo.margin_view(&id);
+    assert!(!proposed_view.settled);
+    assert!(!proposed_view.price_ok);
+    assert_eq!(proposed_view.exposure, 0);
+    assert_eq!(proposed_view.collateral_value, 0);
+    assert_eq!(proposed_view.ltv_bps, 0);
+    assert_eq!(proposed_view.state, MarginState::Healthy);
+
+    // Settle, then unwind -> Unwound trade must also return settled = false.
+    MockTokenClient::new(&h.env, &h.rwa).mint(&h.cash_borrower, &units);
+    MockTokenClient::new(&h.env, &h.usdc).mint(&h.cash_lender, &cash_amount);
+    repo.accept_and_settle(&h.cash_borrower, &id);
+    let settled_view = repo.margin_view(&id);
+    assert!(settled_view.settled);
+    assert!(settled_view.price_ok);
+    assert!(settled_view.exposure > 0);
+
+    let interest = accrue_interest(cash_amount, 500, 3_600);
+    MockTokenClient::new(&h.env, &h.usdc).mint(&h.cash_borrower, &interest);
+    h.env.ledger().set_timestamp(maturity);
+    repo.unwind(&h.cash_lender, &id);
+
+    let unwound_view = repo.margin_view(&id);
+    assert!(!unwound_view.settled);
+    assert!(!unwound_view.price_ok);
+    assert_eq!(unwound_view.exposure, 0);
+    assert_eq!(unwound_view.collateral_value, 0);
+    assert_eq!(unwound_view.ltv_bps, 0);
+    assert_eq!(unwound_view.state, MarginState::Healthy);
+}
