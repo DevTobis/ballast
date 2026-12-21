@@ -390,3 +390,76 @@ The API's fallback margin classification and pledge release gates use three conf
 
 These must satisfy `API_MARGIN_WARNING_BPS < API_MARGIN_CALL_BPS < API_MARGIN_LIQUIDATION_BPS <= 10000`. They should match the per-asset thresholds configured on the `CreditLine` and `PledgeVault` smart contracts via `configure_asset`.
 
+
+## Testing
+
+Run the unit test suite with:
+
+```bash
+pnpm --filter @ballast/service-api test
+```
+
+Tests live under `services/api/src/__tests__/` and use Vitest with Fastify's `app.inject()` so routes
+are exercised without binding a TCP port or running Postgres or Stellar RPC.
+
+### Dependency injection
+
+`buildServer({ config, db, contracts, chain })` accepts injectable fakes for:
+- `db` — Drizzle database handle (`createFakeDb` or a per-test stateful fake)
+- `contracts` — contract client bundle (cast as `ContractClients`)
+- `chain` — transaction submission / settlement gateway (`ChainGateway`)
+
+This keeps tests fast, deterministic, and offline.
+
+### `fake-db.ts` pattern and limits
+
+`services/api/src/__tests__/fake-db.ts` provides a minimal `createFakeDb` helper:
+- `select().from(table)` returns the array registered for `table`.
+- `.where()`, `.orderBy()`, and `.limit()` are **no-ops** — they always return the full registered array.
+- Because no real Postgres is running, **UUID format errors, foreign-key errors, unique constraints, and SQL type coercion are not exercised**.
+- Whenever a test depends on filtering, ordering, uniqueness, or row mutation across calls, write a small **stateful fake** (see `intents.test.ts` or `api-keys.test.ts`) instead of relying on `createFakeDb`.
+
+### New route test template
+
+```ts
+import { describe, expect, it } from "vitest";
+import { schema } from "@ballast/db";
+import type { ApiConfig } from "../config.js";
+import type { ContractClients } from "../contract-clients.js";
+import { buildServer } from "../server.js";
+import { signSessionToken } from "../session-token.js";
+import { createFakeDb } from "./fake-db.js";
+
+const config: ApiConfig = {
+  port: 0,
+  jwtSigningSecret: "test-signing-key",
+  sep10ServerSecret: "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+  sep10HomeDomain: "localhost",
+  sep10WebAuthDomain: "localhost",
+  networkPassphrase: "Test SDF Network ; September 2015",
+  webhookSecretKey: "ab".repeat(32),
+  apiKeySecretKey: "cd".repeat(32),
+  complianceEnforced: false,
+  consoleOrigin: "http://localhost:5173",
+};
+
+describe("GET /v1/example", () => {
+  it("returns 200 for an authenticated session", async () => {
+    const partyId = "33333333-3333-3333-3333-333333333333";
+    const stellarAccount = "GABCDEFTESTACCOUNT";
+    const db = createFakeDb(
+      new Map([[schema.partyAccount, [{ partyId, stellarAccount, role: "borrower" }]]]),
+    );
+    const app = buildServer({ config, db, contracts: {} as ContractClients });
+    const token = signSessionToken(stellarAccount, config.jwtSigningSecret);
+
+    const res = await app.inject({
+      method: "GET",
+      url: `/v1/positions?party=${partyId}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    expect(res.statusCode).toBe(200);
+  });
+});
+```
