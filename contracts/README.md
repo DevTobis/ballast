@@ -475,3 +475,7 @@ Rust string panic messages are stripped in release Wasm builds, rendering trappe
 Where `ballast-common` raises them today: `access::read_roles` and `custody::read_custody` (`NotInitialized`); `pause::require_not_paused` (`Paused`); `access::accept_admin`, `access::execute_role_change`, `upgrade::cancel_upgrade` and `upgrade::execute_upgrade` (`NotFound`); `access::execute_role_change` and `upgrade::execute_upgrade` (`TimelockNotElapsed`); `access::require_admin_or_keeper` (`Unauthorized`). Contract-specific checks still panic with prefixed strings (for example `credit-line: ...`) until each contract adopts these codes in a follow-up. A trapped call shows the code as `Error(Contract, #<code>)`, and a `try_` client call returns it as `Err(Ok(Error::from_contract_error(<code>)))`. The codes are part of the ABI: never renumber or reuse one.
 
 
+
+## License
+
+All workspace crates inherit `license = "MIT"` from `contracts/Cargo.toml`, matching the repository's `LICENSE` file.
