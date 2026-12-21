@@ -970,6 +970,7 @@ impl RepoDvp {
     ) -> u64 {
         cash_lender.require_auth();
         ttl::extend_instance(&env);
+        pause::require_not_paused(&env, &PauseScope::Repos);
         require_asset_enabled(&env, &asset);
         if units <= 0 {
             panic!("repo-dvp: units must be positive");
