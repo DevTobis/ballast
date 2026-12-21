@@ -25,6 +25,55 @@ describe("parseCsv", () => {
       ["", "", ""],
     ]);
   });
+
+  it("returns [] for an empty string", () => {
+    expect(parseCsv("")).toEqual([]);
+  });
+
+  it("parses a single row without a trailing newline", () => {
+    expect(parseCsv('123,"ACME CORP",-0-')).toEqual([["123", "ACME CORP", "-0-"]]);
+  });
+
+  it("handles lone CR (\\r) line terminators", () => {
+    expect(parseCsv("1,alpha\r2,beta\r")).toEqual([
+      ["1", "alpha"],
+      ["2", "beta"],
+    ]);
+  });
+
+  it("keeps a quoted field containing a newline as one field", () => {
+    expect(parseCsv('1,"line one\nline two",end\n2,ok,done')).toEqual([
+      ["1", "line one\nline two", "end"],
+      ["2", "ok", "done"],
+    ]);
+  });
+
+  it("tolerates a leading UTF-8 BOM in the first cell's id", () => {
+    const rows = parseCsv('\uFEFF306,"BANCO NACIONAL DE CUBA",-0-');
+    expect(rows).toEqual([["\uFEFF306", "BANCO NACIONAL DE CUBA", "-0-"]]);
+    expect(rows[0][0].replace(/^\uFEFF/, "")).toBe("306");
+  });
+
+  it("drops trailing blank lines", () => {
+    expect(parseCsv("a,b\nc,d\n\n\r\n")).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+  });
+
+  it("preserves -0- fields in parseCsv", () => {
+    expect(parseCsv("42,-0-,-0-")).toEqual([["42", "-0-", "-0-"]]);
+  });
+
+  it("parses 50k rows in under 1 second", () => {
+    const row = '100001,"EXAMPLE ENTITY NAME",-0-,"Individual",-0-,-0-,-0-,-0-,-0-,-0-,-0-,-0-\n';
+    const big = row.repeat(50_000);
+    const start = performance.now();
+    const parsed = parseCsv(big);
+    const elapsedMs = performance.now() - start;
+    expect(parsed).toHaveLength(50_000);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });
 
 describe("nameKey", () => {
