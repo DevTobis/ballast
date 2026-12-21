@@ -791,7 +791,10 @@ fn default_close_gives_the_lender_only_what_covers_the_exposure() {
     // lender (rounded up) and the rest of the 100 pledged comes back to the borrower.
     let lender_units = rwa_balance(&h, &h.cash_lender);
     let borrower_back = rwa_balance(&h, &h.cash_borrower) - borrower_before;
-    assert!(lender_units >= 90 * PRICE_SCALE && lender_units < 91 * PRICE_SCALE, "lender got {lender_units}");
+    assert!(
+        (90 * PRICE_SCALE..91 * PRICE_SCALE).contains(&lender_units),
+        "lender got {lender_units}"
+    );
     assert_eq!(lender_units + borrower_back, 100 * PRICE_SCALE);
     assert_eq!(rwa_balance(&h, &h.repo), 0);
     assert_eq!(repo.trade(&id).status, RepoStatus::Defaulted);
@@ -858,7 +861,7 @@ fn a_top_up_that_is_not_enough_adds_collateral_but_leaves_the_call_open() {
     let repo = RepoDvpClient::new(&h.env, &h.repo);
     repo.call_margin(&h.keeper, &id);
 
-    repo.top_up(&h.cash_borrower, &id, &(1 * PRICE_SCALE)); // 101 units: still ~93.6% LTV
+    repo.top_up(&h.cash_borrower, &id, &PRICE_SCALE); // 101 units: still ~93.6% LTV
 
     let trade = repo.trade(&id);
     assert!(trade.pending_margin_call);
