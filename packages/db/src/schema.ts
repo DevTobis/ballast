@@ -339,6 +339,7 @@ export const txIntent = pgTable("tx_intent", {
   ledger: integer("ledger"),
   error: text("error"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
   settledAt: timestamp("settled_at", { withTimezone: true }),
 });
 

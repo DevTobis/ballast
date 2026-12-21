@@ -5,6 +5,7 @@
  * it and applies that intent's effect to Postgres exactly once.
  */
 import { and, desc, eq, isNull } from "drizzle-orm";
+import { xdr as stellarXdr } from "@stellar/stellar-sdk";
 import { schema, type Database } from "@ballast/db";
 import { scaledToDecimalString } from "@ballast/domain-types";
 import { UNSIGNED_TX_TIMEOUT_S } from "@ballast/contract-clients";
@@ -50,14 +51,40 @@ export async function withTransaction<T>(db: Database, fn: (trx: Database) => Pr
   return fn(db);
 }
 
+export const INTENT_EXPIRY_MARGIN_MS = 60_000;
+
+function parseEnvelopeExpiresAt(rawXdr: string): Date | null {
+  try {
+    const env = stellarXdr.TransactionEnvelope.fromXDR(rawXdr, "base64") as unknown as {
+      switch(): { name: string };
+      v1(): { tx(): { cond(): { timeBounds(): { maxTime(): { toString(): string } } | undefined } } };
+      v0(): { tx(): { timeBounds(): { maxTime(): { toString(): string } } | undefined } };
+    };
+    const tb =
+      env.switch().name === "envelopeTypeTx"
+        ? env.v1().tx().cond().timeBounds()
+        : env.switch().name === "envelopeTypeTxV0"
+          ? env.v0().tx().timeBounds()
+          : undefined;
+    if (!tb) return null;
+    const maxTimeS = Number(tb.maxTime().toString());
+    if (!Number.isFinite(maxTimeS) || maxTimeS <= 0) return null;
+    return new Date(maxTimeS * 1000);
+  } catch {
+    return null;
+  }
+}
+
 export async function recordIntent(db: Database, chain: ChainGateway, args: IntentArgs): Promise<string> {
   const txHash = chain.txHash(args.xdr);
+  const expiresAt = parseEnvelopeExpiresAt(args.xdr);
   await db.insert(schema.txIntent).values({
     txHash,
     kind: args.kind,
     refId: args.refId,
     partyId: args.partyId,
     payload: args.payload ?? {},
+    expiresAt,
   });
   return txHash;
 }
@@ -411,7 +438,12 @@ export async function sweepPendingIntents(
 
     if (status === "settled") tally.settled++;
     else if (status === "failed") tally.failed++;
-    else if (notFound && now - intent.createdAt.getTime() > INTENT_EXPIRY_MS) {
+    else if (
+      notFound &&
+      (intent.expiresAt
+        ? now > intent.expiresAt.getTime() + INTENT_EXPIRY_MARGIN_MS
+        : now - intent.createdAt.getTime() > INTENT_EXPIRY_MS)
+    ) {
       // The claim and the book update share a transaction, as in `settle`: a crash between them
       // would otherwise leave the intent `expired` with its line or pledge still `pending`, and
       // no later sweep would revisit it.

@@ -139,7 +139,7 @@ describe("settling a repo.top_up transaction", () => {
       }),
     } as unknown as Database;
     const settleChain = { outcome: async () => ({ status: "SUCCESS", ledger: 5, returnValue: undefined }) } as unknown as ChainGateway;
-    const intent = { txHash: "t", kind: "repo.top_up", refId: TRADE_ID, partyId: "p", payload: null, status: "pending", ledger: null, error: null, createdAt: new Date(), settledAt: null };
+    const intent = { txHash: "t", kind: "repo.top_up", refId: TRADE_ID, partyId: "p", payload: null, status: "pending", ledger: null, error: null, createdAt: new Date(), expiresAt: null, settledAt: null };
     await settleIntent(db, settleChain, { repoDvp: { trade: async () => onChain } } as unknown as ContractClients, intent);
     return updates;
   };

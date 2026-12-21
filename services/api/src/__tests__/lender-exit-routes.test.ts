@@ -142,7 +142,7 @@ describe("settling a close_liquidated transaction", () => {
     const settleChain = { outcome: async () => ({ status: "SUCCESS", ledger: 123, returnValue: undefined }) } as unknown as ChainGateway;
     const intent = {
       txHash: "close-tx", kind: "credit_line.close_liquidated", refId: LINE_ID, partyId: "p", payload: null,
-      status: "pending", ledger: null, error: null, createdAt: new Date(), settledAt: null,
+      status: "pending", ledger: null, error: null, createdAt: new Date(), expiresAt: null, settledAt: null,
     };
 
     const outcome = await settleIntent(db, settleChain, { creditLine: { liquidationRecord } } as unknown as ContractClients, intent);

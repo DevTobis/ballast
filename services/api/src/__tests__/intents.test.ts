@@ -4,7 +4,7 @@ import { schema, type Database } from "@ballast/db";
 import type { ChainGateway } from "../chain.js";
 import type { ApiConfig } from "../config.js";
 import type { ContractClients } from "../contract-clients.js";
-import { INTENT_EXPIRY_MS, settleIntent, sweepPendingIntents } from "../intents.js";
+import { INTENT_EXPIRY_MARGIN_MS, INTENT_EXPIRY_MS, settleIntent, sweepPendingIntents } from "../intents.js";
 import { buildServer } from "../server.js";
 
 /**
@@ -288,6 +288,36 @@ describe("sweepPendingIntents", () => {
     );
 
     expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0 });
+  });
+
+  it("expires a short-timeout envelope after expiresAt + margin even before INTENT_EXPIRY_MS", async () => {
+    const now = Date.now();
+    const shortIntent = intent({
+      txHash: "short",
+      createdAt: new Date(now - 2 * 60_000),
+      expiresAt: new Date(now - INTENT_EXPIRY_MARGIN_MS - 1000),
+    });
+    const { db, updated } = makeDb(new Map([[schema.txIntent, [shortIntent]]]));
+
+    const tally = await sweepPendingIntents(db, chainWith({ status: "NOT_FOUND" }), noContracts, now);
+
+    expect(tally).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0 });
+    expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(true);
+  });
+
+  it("keeps a long-timeout envelope pending past INTENT_EXPIRY_MS while before expiresAt + margin", async () => {
+    const now = Date.now();
+    const longIntent = intent({
+      txHash: "long",
+      createdAt: new Date(now - 2 * INTENT_EXPIRY_MS),
+      expiresAt: new Date(now + 60_000),
+    });
+    const { db, updated } = makeDb(new Map([[schema.txIntent, [longIntent]]]));
+
+    const tally = await sweepPendingIntents(db, chainWith({ status: "NOT_FOUND" }), noContracts, now);
+
+    expect(tally).toEqual({ settled: 0, failed: 0, expired: 0, errors: 0 });
+    expect(updated).toHaveLength(0);
   });
 });
 
