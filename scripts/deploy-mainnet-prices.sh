@@ -13,6 +13,7 @@
 #   CONFIRM_MAINNET=deploy-prices scripts/deploy-mainnet-prices.sh
 #
 # Prerequisites (this script refuses to create keys on mainnet):
+#   - the tools `scripts/doctor.sh --for mainnet` checks for (this script runs it first)
 #   - `stellar` CLI identities already exist and are FUNDED with real XLM:
 #       mainnet_admin, mainnet_pauser, mainnet_keeper, mainnet_price_publisher, mainnet_risk
 #     Use hardware/KMS-backed or multisig accounts for admin and pauser. The price publisher key
@@ -121,6 +122,9 @@ if [[ "$DRY_RUN" == false && "${RESUME_PARTIAL:-}" == "1" && ! -e "$PARTIAL_FILE
   exit 1
 fi
 
+# After the argument and confirmation checks, so --help and a refusal need no tools installed.
+log "Checking required tools"
+"$BASH" scripts/doctor.sh --for mainnet
 GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
 if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
   GIT_DIRTY=true

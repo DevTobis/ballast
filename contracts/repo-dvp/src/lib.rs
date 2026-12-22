@@ -288,6 +288,7 @@ pub struct RepoMarginView {
     pub ltv_bps: u32,
     pub state: MarginState,
     pub price_ok: bool,
+    pub settled: bool,
 }
 
 /// A configuration change queued by `queue_asset_config`, applied by `execute_asset_config` once
@@ -1020,6 +1021,10 @@ impl RepoDvp {
     ) -> u64 {
         cash_lender.require_auth();
         ttl::extend_instance(&env);
+        pause::require_not_paused(&env, &PauseScope::Repos);
+        if cash_lender == cash_borrower {
+            panic!("repo-dvp: cash_lender and cash_borrower must differ");
+        }
         require_asset_enabled(&env, &asset);
         if units <= 0 {
             panic!("repo-dvp: units must be positive");
@@ -1592,10 +1597,35 @@ impl RepoDvp {
     }
 
     /// Pure read: where the trade's margin stands right now. Changes nothing.
+    /// Returns a zeroed `Healthy` view with `settled: false` for non-`Settled` trades,
+    /// and `price_ok: false` if the asset has no `AssetConfig` or no usable price.
     pub fn margin_view(env: Env, id: u64) -> RepoMarginView {
         ttl::extend_instance(&env);
         let trade = read_trade(&env, id);
-        let config = read_asset_config(&env, &trade.asset);
+        if trade.status != RepoStatus::Settled {
+            return RepoMarginView {
+                exposure: 0,
+                collateral_value: 0,
+                ltv_bps: 0,
+                state: MarginState::Healthy,
+                price_ok: false,
+                settled: false,
+            };
+        }
+        let Some(config): Option<RepoAssetConfig> = env
+            .storage()
+            .instance()
+            .get(&DataKey::AssetConfig(trade.asset.clone()))
+        else {
+            return RepoMarginView {
+                exposure: 0,
+                collateral_value: 0,
+                ltv_bps: 0,
+                state: MarginState::Healthy,
+                price_ok: false,
+                settled: true,
+            };
+        };
         match evaluate_margin(&env, &trade, &config) {
             Some((exposure, collateral_value, state, _)) => RepoMarginView {
                 exposure,
@@ -1603,6 +1633,7 @@ impl RepoDvp {
                 ltv_bps: risk::ltv_bps(exposure, collateral_value),
                 state,
                 price_ok: true,
+                settled: true,
             },
             None => RepoMarginView {
                 exposure: 0,
@@ -1610,6 +1641,7 @@ impl RepoDvp {
                 ltv_bps: 0,
                 state: MarginState::Healthy,
                 price_ok: false,
+                settled: true,
             },
         }
     }

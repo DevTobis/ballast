@@ -169,6 +169,19 @@ describe("XdrOutput component", () => {
     expect(screen.getByRole("button", { name: "DONE" })).toBeTruthy();
   });
 
+  it("announces a declined signature as an alert", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "", error: { message: "user declined" } } as any);
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe("ERROR: user declined");
+  });
+
   it("shows the full transaction hash", () => {
     render(
       <AuthProvider>

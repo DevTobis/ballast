@@ -1452,3 +1452,179 @@ fn readme_lists_every_panic_message() {
         "README.md does not list these messages: {missing:#?}"
     );
 }
+/// PRD §8 invariant 8: issuer controls stay intact (#1280). The tests above use an in-crate mock
+/// token, which has no authorisation. These run `exit` and `withdraw` against real SACs: the RWA's
+/// issuer has AUTH_REQUIRED and AUTH_REVOCABLE set, and USDC's issuer AUTH_REVOCABLE.
+mod sac {
+    use super::*;
+    use soroban_sdk::testutils::IssuerFlags;
+
+    const UNITS: i128 = 100 * PRICE_SCALE;
+    const FLOAT: i128 = 10_000 * PRICE_SCALE;
+
+    struct Desk {
+        h: Harness,
+        holder: Address,
+        payout_to: Address,
+    }
+
+    fn regulated_asset(env: &Env, flags: &[IssuerFlags]) -> Address {
+        let sac = env.register_stellar_asset_contract_v2(Address::generate(env));
+        for flag in flags {
+            sac.issuer().set_flag(*flag);
+        }
+        sac.address()
+    }
+
+    /// A funded desk on real SACs. The holder is authorised for the RWA and holds `UNITS`; the
+    /// desk itself is not yet authorised to hold the RWA.
+    fn setup_sac() -> Desk {
+        let mut h = setup();
+        h.rwa = regulated_asset(
+            &h.env,
+            &[IssuerFlags::RequiredFlag, IssuerFlags::RevocableFlag],
+        );
+        h.usdc = regulated_asset(&h.env, &[IssuerFlags::RevocableFlag]);
+        ExitDeskClient::new(&h.env, &h.desk).set_usdc(&h.admin, &h.usdc);
+        configure(&h, 100, 1_000_000 * PRICE_SCALE, 1_000_000 * PRICE_SCALE);
+        set_price(&h, PRICE_SCALE, PriceStatus::Ok);
+
+        token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.admin, &FLOAT);
+        ExitDeskClient::new(&h.env, &h.desk).fund(&h.admin, &h.usdc, &FLOAT);
+
+        let holder = Address::generate(&h.env);
+        let payout_to = Address::generate(&h.env);
+        set_rwa_auth(&h, &holder, true);
+        token::StellarAssetClient::new(&h.env, &h.rwa).mint(&holder, &UNITS);
+        Desk {
+            h,
+            holder,
+            payout_to,
+        }
+    }
+
+    fn set_rwa_auth(h: &Harness, id: &Address, authorized: bool) {
+        token::StellarAssetClient::new(&h.env, &h.rwa).set_authorized(id, &authorized);
+    }
+
+    fn set_usdc_auth(h: &Harness, id: &Address, authorized: bool) {
+        token::StellarAssetClient::new(&h.env, &h.usdc).set_authorized(id, &authorized);
+    }
+
+    /// (holder RWA, desk RWA, desk USDC, payout USDC, desk inventory)
+    fn state(d: &Desk) -> (i128, i128, i128, i128, i128) {
+        let rwa = token::Client::new(&d.h.env, &d.h.rwa);
+        let usdc = token::Client::new(&d.h.env, &d.h.usdc);
+        (
+            rwa.balance(&d.holder),
+            rwa.balance(&d.h.desk),
+            usdc.balance(&d.h.desk),
+            usdc.balance(&d.payout_to),
+            ExitDeskClient::new(&d.h.env, &d.h.desk).inventory(&d.h.rwa),
+        )
+    }
+
+    /// The SAC's own `BalanceDeauthorizedError`, so a revert for any other reason fails the test
+    /// instead of passing it.
+    fn assert_deauthorized<T: core::fmt::Debug, E: core::fmt::Debug>(
+        result: Result<T, Result<soroban_sdk::Error, E>>,
+    ) {
+        match result {
+            Err(Ok(error)) => assert_eq!(error, soroban_sdk::Error::from_contract_error(11)),
+            other => panic!("expected the SAC to refuse a deauthorised balance, got {other:?}"),
+        }
+    }
+
+    type TryResult<T> =
+        Result<Result<T, soroban_sdk::Error>, Result<soroban_sdk::Error, soroban_sdk::InvokeError>>;
+
+    fn try_exit(d: &Desk) -> TryResult<i128> {
+        ExitDeskClient::new(&d.h.env, &d.h.desk).try_exit(
+            &d.holder,
+            &d.h.rwa,
+            &UNITS,
+            &0,
+            &d.payout_to,
+        )
+    }
+
+    #[test]
+    fn exit_reverts_until_the_issuer_authorises_the_desk_to_hold_the_rwa() {
+        let d = setup_sac();
+        let before = state(&d);
+
+        // AUTH_REQUIRED: the desk has never been authorised, so it cannot take the RWA, and the
+        // holder is not paid.
+        assert_deauthorized(try_exit(&d));
+        assert_eq!(state(&d), before);
+
+        set_rwa_auth(&d.h, &d.h.desk, true);
+        let usdc_out = try_exit(&d).unwrap().unwrap();
+        assert_eq!(state(&d), (0, UNITS, FLOAT - usdc_out, usdc_out, UNITS));
+    }
+
+    #[test]
+    fn exit_reverts_for_a_holder_the_issuer_has_deauthorised() {
+        let d = setup_sac();
+        set_rwa_auth(&d.h, &d.h.desk, true);
+        let before = state(&d);
+
+        set_rwa_auth(&d.h, &d.holder, false);
+        assert_deauthorized(try_exit(&d));
+        assert_eq!(state(&d), before);
+
+        set_rwa_auth(&d.h, &d.holder, true);
+        assert!(try_exit(&d).unwrap().unwrap() > 0);
+    }
+
+    #[test]
+    fn exit_reverts_when_the_payout_address_cannot_receive_usdc() {
+        let d = setup_sac();
+        set_rwa_auth(&d.h, &d.h.desk, true);
+        let before = state(&d);
+
+        // The RWA leg alone would succeed; it is rolled back with the refused USDC leg.
+        set_usdc_auth(&d.h, &d.payout_to, false);
+        assert_deauthorized(try_exit(&d));
+        assert_eq!(state(&d), before);
+
+        set_usdc_auth(&d.h, &d.payout_to, true);
+        let usdc_out = try_exit(&d).unwrap().unwrap();
+        assert_eq!(state(&d).3, usdc_out);
+    }
+
+    #[test]
+    fn withdraw_reverts_while_the_recipient_or_the_desk_is_deauthorised() {
+        let d = setup_sac();
+        set_rwa_auth(&d.h, &d.h.desk, true);
+        try_exit(&d).unwrap().unwrap();
+        let desk = ExitDeskClient::new(&d.h.env, &d.h.desk);
+        let to = Address::generate(&d.h.env);
+        let before = state(&d);
+
+        // AUTH_REQUIRED: the operator's address was never authorised for the RWA.
+        assert_deauthorized(desk.try_withdraw(&d.h.admin, &d.h.rwa, &UNITS, &to));
+        assert_eq!(state(&d), before);
+
+        // The issuer froze the desk's own RWA.
+        set_rwa_auth(&d.h, &to, true);
+        set_rwa_auth(&d.h, &d.h.desk, false);
+        assert_deauthorized(desk.try_withdraw(&d.h.admin, &d.h.rwa, &UNITS, &to));
+        assert_eq!(state(&d), before);
+
+        set_rwa_auth(&d.h, &d.h.desk, true);
+        desk.withdraw(&d.h.admin, &d.h.rwa, &UNITS, &to);
+        assert_eq!(token::Client::new(&d.h.env, &d.h.rwa).balance(&to), UNITS);
+        assert_eq!(desk.inventory(&d.h.rwa), 0);
+
+        // The USDC float, to an address the issuer has deauthorised.
+        set_usdc_auth(&d.h, &to, false);
+        assert_deauthorized(desk.try_withdraw(&d.h.admin, &d.h.usdc, &PRICE_SCALE, &to));
+        set_usdc_auth(&d.h, &to, true);
+        desk.withdraw(&d.h.admin, &d.h.usdc, &PRICE_SCALE, &to);
+        assert_eq!(
+            token::Client::new(&d.h.env, &d.h.usdc).balance(&to),
+            PRICE_SCALE
+        );
+    }
+}

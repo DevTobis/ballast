@@ -96,6 +96,20 @@ the name alone picks the key, not the name plus the network.
 
 ## Prerequisites
 
+`scripts/doctor.sh` checks that the required tools are installed and new enough, and prints an install
+hint for each one that is not. It exits 0 when everything passes, 1 when something is missing or too
+old, and 2 on bad usage. It changes nothing.
+
+| Command | Checks |
+|---|---|
+| `scripts/doctor.sh` | Everything below |
+| `scripts/doctor.sh --for deploy` | bash >= 4.0, stellar >= 25.2, cargo, the `wasm32v1-none` target, python3 >= 3.9 |
+| `scripts/doctor.sh --for dev` | bash >= 4.0, node >= 22.12, pnpm >= 9.0, stellar >= 25.2, openssl, docker or podman |
+| `scripts/doctor.sh --for mainnet` | The `deploy` list plus curl |
+
+`deploy.sh`, `dev-setup.sh` and `deploy-mainnet-prices.sh` run their own subset first and stop if it
+fails. It only checks that a container engine is installed, not that its daemon is running.
+
 A local Stellar network (Core + Horizon + Soroban RPC + friendbot) via `stellar container start
 local` (needs Docker or a Docker-compatible socket, e.g. Podman - see `docker-compose.yml`'s
 `stellar` service for the equivalent image). This pulls the multi-GB `stellar/quickstart` image
@@ -326,3 +340,32 @@ verification change. Since #90 the code is bound once by `configure_issuer_key -
 `ballast-nav-v1:<contract>:<asset code>:<ts>:<value>` (see `contracts/README.md`). If a contract changes again and a flag stops
 matching, `stellar contract invoke --id <CID> --source admin --network local -- <fn> --help`
 against your own deployment shows the current one.
+
+## Testing the shell helpers
+
+The scripts above move funds, so their tests never run them. `scripts/test/` holds
+[bats-core](https://bats-core.readthedocs.io/) tests for the helpers inside them, starting with
+`retry()`:
+
+```
+pnpm install
+pnpm test:scripts      # same as: bats scripts/test
+```
+
+They need no Stellar CLI, no network and no real sleep: a test puts stub executables first in
+`PATH`, one of them a `sleep` that records its arguments and returns at once.
+
+To add a test:
+
+1. Put a `*.bats` file in `scripts/test/` and start it with `load test_helper`.
+2. In `setup()`, call `use_stubs` (stub `sleep`, stub directory first in `PATH`). To test a function that
+   lives in one of the scripts, call `load_function <name> <script>.sh`. It cuts the function out of
+   the script, because the scripts cannot be sourced: they run their deploy as soon as they are read.
+3. Make a command to run it against with `make_flaky <name> <n>`: it fails with status 1 (writing
+   `boom <call>` to stderr) until call number `n`, then writes `ok <call>` to stdout and exits 0
+   (`n` of 0 means never). `calls` gives the number of times it ran and `sleeps` the number of times
+   the stubbed `sleep` was called, both counted in files, so they survive `$(...)` and `run`.
+4. Use `run --separate-stderr` when the test needs stdout and stderr apart (`$output`, `$stderr`
+   and `${stderr_lines[@]}`).
+
+CI runs the same command in the `script-tests` job.
