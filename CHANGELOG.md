@@ -42,6 +42,9 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   left out, and the count and reasons are logged at every load. On the OFAC files of 2026-12-17 this
   recovers 881 of 943 dropped names and cuts the listings with no screened name from 119 to 3.
 ### Fixed
+- `issuer-gateway`: a `POST` with no body, a `null` body or a body that is not a JSON object now returns
+  `400 request body must be a JSON object` on all five routes, instead of a 500 from destructuring
+  `req.body` (#925).
 - `RepoDvP::unwind` signed by the cash borrower now cuts the borrower's leg-2 USDC allowance to the
   sum still owed on their other settled trades (zero when none) instead of leaving the full ceiling
   spendable for up to a week (#843). The borrower's transaction now authorizes one more nested call, an
