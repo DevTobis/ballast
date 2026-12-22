@@ -17,7 +17,10 @@ use ballast_common::{
     pause::{self, PauseScope},
     timelock, ttl, upgrade, Error,
 };
-use soroban_sdk::{contract, contractimpl, contracttype, panic_with_error, Address, BytesN, Env, Symbol};
+use soroban_sdk::{contract, contractimpl, contracttype, panic_with_error, Address, BytesN, Env, Symbol, Vec};
+
+/// Maximum number of asset addresses returned by a single `assets(start, limit)` page.
+pub const MAX_ASSETS_PAGE_SIZE: u32 = 50;
 
 #[contracttype]
 struct PendingParamChange {
@@ -58,6 +61,8 @@ pub struct PendingUnpauseView {
 #[contracttype]
 enum DataKey {
     Asset(Address),
+    AssetCount,
+    AssetIndex(u32),
     PendingParam(u64),
     PendingUnpause(u64),
 }
@@ -164,6 +169,21 @@ impl Registry {
             panic!("{}", message);
         }
         write_asset(&env, &asset, &config);
+        let count: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::AssetCount)
+            .unwrap_or(0);
+        let idx_key = DataKey::AssetIndex(count);
+        env.storage().persistent().set(&idx_key, &asset);
+        ttl::extend_persistent(&env, &idx_key);
+        let next_count = count
+            .checked_add(1)
+            .expect("registry: asset count overflow");
+        env.storage()
+            .persistent()
+            .set(&DataKey::AssetCount, &next_count);
+        ttl::extend_persistent(&env, &DataKey::AssetCount);
         env.events()
             .publish((Symbol::new(&env, "asset_registered"), asset), config);
     }
@@ -172,6 +192,44 @@ impl Registry {
         let config = read_asset(&env, &asset);
         ttl::extend_persistent(&env, &DataKey::Asset(asset));
         config
+    }
+
+    /// Total number of registered assets.
+    pub fn asset_count(env: Env) -> u32 {
+        let count: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::AssetCount)
+            .unwrap_or(0);
+        if count > 0 {
+            ttl::extend_persistent(&env, &DataKey::AssetCount);
+        }
+        count
+    }
+
+    /// Returns a bounded page of registered asset addresses starting at `start`.
+    /// `limit` is clamped to `MAX_ASSETS_PAGE_SIZE`.
+    pub fn assets(env: Env, start: u32, limit: u32) -> Vec<Address> {
+        let mut out = Vec::new(&env);
+        let count: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::AssetCount)
+            .unwrap_or(0);
+        if count == 0 || start >= count || limit == 0 {
+            return out;
+        }
+        ttl::extend_persistent(&env, &DataKey::AssetCount);
+        let bounded = limit.min(MAX_ASSETS_PAGE_SIZE);
+        let end = start.saturating_add(bounded).min(count);
+        for i in start..end {
+            let key = DataKey::AssetIndex(i);
+            if let Some(addr) = env.storage().persistent().get::<DataKey, Address>(&key) {
+                ttl::extend_persistent(&env, &key);
+                out.push_back(addr);
+            }
+        }
+        out
     }
 
     /// Queues a change to an already-registered asset's parameters, executable after the 48h
@@ -2125,5 +2183,73 @@ mod test {
         let unpause_id = client.queue_unpause(&admin, &PauseScope::Draws);
         client.cancel_unpause(&admin, &unpause_id);
         assert_eq!(client.pending_unpause(&unpause_id), None);
+    }
+
+    #[test]
+    fn asset_enumeration_empty_registry() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(Registry, ());
+        let client = RegistryClient::new(&env, &contract_id);
+        client.initialize(
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &Address::generate(&env),
+        );
+
+        assert_eq!(client.asset_count(), 0);
+        assert_eq!(client.assets(&0, &10).len(), 0);
+    }
+
+    #[test]
+    fn asset_enumeration_single_asset_and_duplicate_rejected() {
+        let (_env, client, admin, _risk, asset) = setup();
+        assert_eq!(client.asset_count(), 1);
+        let page = client.assets(&0, &10);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page.get(0).unwrap(), asset);
+
+        // Re-registering the same asset fails and does not increment the index.
+        let cfg = client.asset(&asset);
+        assert!(client.try_register_asset(&admin, &asset, &cfg).is_err());
+        assert_eq!(client.asset_count(), 1);
+    }
+
+    #[test]
+    fn asset_enumeration_pages_beyond_max_page_size() {
+        let (env, client, admin, _risk, first_asset) = setup();
+        let base_cfg = client.asset(&first_asset);
+        let total = MAX_ASSETS_PAGE_SIZE + 5;
+
+        let mut expected = std::vec![first_asset];
+        for _ in 1..total {
+            let addr = Address::generate(&env);
+            let mut cfg = base_cfg.clone();
+            cfg.contract = addr.clone();
+            client.register_asset(&admin, &addr, &cfg);
+            expected.push(addr);
+        }
+
+        assert_eq!(client.asset_count(), total);
+
+        // Requesting more than MAX_ASSETS_PAGE_SIZE is clamped.
+        let page1 = client.assets(&0, &100);
+        assert_eq!(page1.len(), MAX_ASSETS_PAGE_SIZE);
+        for i in 0..MAX_ASSETS_PAGE_SIZE {
+            assert_eq!(page1.get(i).unwrap(), expected[i as usize]);
+        }
+
+        // Second page returns the remaining 5 assets.
+        let page2 = client.assets(&MAX_ASSETS_PAGE_SIZE, &100);
+        assert_eq!(page2.len(), 5);
+        for i in 0..5u32 {
+            assert_eq!(page2.get(i).unwrap(), expected[(MAX_ASSETS_PAGE_SIZE + i) as usize]);
+        }
+
+        // Past-end and zero-limit queries return empty.
+        assert_eq!(client.assets(&total, &10).len(), 0);
+        assert_eq!(client.assets(&0, &0).len(), 0);
     }
 }

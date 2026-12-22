@@ -1,0 +1,9 @@
+# Acknowledged advisories, with the reasons in ../deny.toml. Keep the two lists in step.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0387",
+  "RUSTSEC-2026-0620",
+  "RUSTSEC-2026-0649",
+  "RUSTSEC-2026-0650",
+  "RUSTSEC-2026-0659",
+]
