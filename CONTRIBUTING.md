@@ -74,6 +74,7 @@ Depending on the scope of your changes, ensure the following tools and minimum v
 | **Python 3** | `>= 3.9` | Deployment scripts | Used for JSON parsing and base32/hex key derivations |
 | **curl** | Standard | Scripts & network checks | Used for Horizon balance queries and network health checks |
 | **OpenSSL** | Standard | Security & scripts | Used for random token and key generation |
+| **ShellCheck** | `>= 0.9` | Changing `scripts/` | Lints the shell scripts, see [Shell scripts](#shell-scripts-scripts) |
 
 If `scripts/doctor.sh` is present in the repository, you can run it to verify your local toolchain setup.
 
@@ -229,6 +230,24 @@ pnpm --filter @ballast/db migrate:generate   # writes the SQL migration; commit 
 pnpm --filter @ballast/db migrate            # applies migrations to your local database
 ```
 
+### Shell scripts (`scripts/`)
+
+Install [ShellCheck](https://github.com/koalaman/shellcheck#installing) and run what CI runs, from the
+repo root:
+
+```bash
+git ls-files -z 'scripts/*.sh' | xargs -0 shellcheck -x --severity=warning
+```
+
+`git ls-files` only lists tracked files, so `git add` a new script first. Fix findings rather than
+silencing them. If one is a false positive, disable that code on that line only, with a comment
+saying why:
+
+```bash
+# <why this is safe here>
+# shellcheck disable=SC2086
+```
+
 ### End-to-end (`scripts/`)
 
 If you touched contract logic or its wiring, prove it against a real network before opening a PR
@@ -252,13 +271,14 @@ collateral).
 | Anything under `contracts/` | Rust block, and re-run `scripts/e2e-smoke.sh` if the change affects a call this repo's scripts exercise |
 | `packages/db/src/schema.ts` | TypeScript block + generate a migration |
 | A service's on-chain behaviour, `services/api` routes, or `@ballast/contract-clients` | TypeScript block, then `scripts/e2e-services.sh` against a running stack |
-| A deploy or smoke script | Syntax-check with `bash -n`, then run it for real against `local` before opening the PR |
+| Any script under `scripts/` | Shell scripts block |
+| A deploy or smoke script | Shell scripts block, then run it for real against `local` before opening the PR |
 
 ---
 
 ## Pull Request Checklist
 
-- [ ] The relevant per-surface checks above pass
+- [ ] The relevant per-surface checks above pass (for `scripts/` changes, that includes `shellcheck`)
 - [ ] No mock/fake data was added outside test files
 - [ ] No secret, key, or credential was hardcoded — new config went into `.env.example`
 - [ ] Docs were updated if behavior, setup steps, or env vars changed (`README.md`, the relevant

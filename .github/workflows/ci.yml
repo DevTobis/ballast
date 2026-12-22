@@ -50,6 +50,16 @@ jobs:
       - name: Build contracts and enforce the WASM size budget
         run: scripts/check-contract-wasm-size.sh
 
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Preinstalled on the runner image; printed so a finding can be matched to a version.
+      - run: shellcheck --version
+      # In a git pathspec `*` also matches `/`, so this covers subdirectories such as scripts/lib/.
+      - name: Lint scripts/**/*.sh
+        run: git ls-files -z 'scripts/*.sh' | xargs -0 shellcheck -x --severity=warning
+
   gates:
     runs-on: ubuntu-latest
     steps:
@@ -57,6 +67,6 @@ jobs:
       - name: No mock data or mock modes in shipped code
         run: scripts/check-no-mocks.sh
       - name: Shell scripts parse
-        run: for f in scripts/*.sh; do bash -n "$f"; done
+        run: git ls-files -z 'scripts/*.sh' | xargs -0 -n1 bash -n
       - name: Docker build context excludes env files and secrets
         run: scripts/check-docker-context.sh
