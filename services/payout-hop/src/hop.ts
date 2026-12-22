@@ -92,16 +92,15 @@ export interface ForwardPayoutArgs {
   amount: bigint;
   memo: string;
   /**
-   * ASSUMPTION: the classic USDC asset's issuing G-account. Named to match the task spec, but a
-   * classic `Operation.payment` needs `Asset(code, issuerG)`, not the USDC Soroban Asset
-   * Contract's C-address — if the real caller only has the SAC's C-address on hand, resolve the
-   * issuer G-account from `network-config`/asset registry before calling this.
+   * The USDC issuer's G-address, not the SAC C-address. Must equal `PAYOUT_HOP_USDC_ISSUER`
+   * (`policy.usdcIssuer`); otherwise the payout is refused with 403.
    */
   usdcAssetAddress: string;
   /**
    * The `exit_quote` this payout fulfils, when the caller is the exit-execute flow. Optional
-   * because `payout-hop` also serves credit-line-draw payouts, which have no exit_quote — see the
-   * `exit_fill` row comment below for why this is a documented schema gap, not an oversight.
+   * because `payout-hop` also serves credit-line-draw payouts, which have no exit_quote — see
+   * the `exit_fill` comment in `bookPayout` for why this is a documented schema gap, not an
+   * oversight.
    */
   quoteId?: string;
 }
