@@ -59,6 +59,21 @@ The two types are the SEP's: `Asset` is `Stellar(Address)` or `Other(Symbol)`, a
 `PriceData.timestamp` is the ledger time the sources were evaluated at, trimmed to the start of its 60-second tick (`floor(now / 60) * 60`), as the SEP describes. It can be up to `resolution()` seconds behind the ledger. `Ok` already means every source it used was fresh, within the asset's `max_staleness_s`, so a consumer's own age check passes whenever a price comes back.
 
 `lastprice` used to be an alias of `guarded_price` with the same `GuardedPrice` return and an `Address` argument. That is gone: its signature is now the SEP's. Nothing in this repository called it (`guarded_price` is the function the TypeScript client, the scripts and the other contracts use).
+## What a publish accepts
+
+`publish_nav` and `publish_source` refuse a reading, and store nothing, when:
+
+- the price is not positive (`price-guard: price must be positive`);
+- the price is above `MAX_PRICE`, 1,000,000,000.0000000 in the 7-decimal fixed point (10^16 stored)
+  (`price-guard: price exceeds the maximum`, #783). The cap is the same for every asset. A larger
+  value is almost always a units mistake, and the band and move checks multiply a difference by
+  10,000, so an unbounded price could overflow them and make every later publish revert until the
+  reading went stale;
+- its timestamp is more than `MAX_FUTURE_SKEW_S` (60 seconds) ahead of the ledger.
+
+If a check's arithmetic ever cannot be represented in `i128` (only possible for a value stored before
+the cap existed), the result is the safe one: sources outside the band give `Degraded`, a move outside
+the daily or window band gives `Halted`. It does not revert.
 
 ## Read-only getters
 

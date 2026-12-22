@@ -84,12 +84,11 @@
 
 use ballast_common::{
     access::{self, Roles},
-    price::{GuardedPrice, PriceSource, PriceStatus},
+    price::{GuardedPrice, PriceSource, PriceStatus, PRICE_SCALE},
     timelock, ttl, upgrade,
 };
 use soroban_sdk::{
-    contract, contractimpl, contracttype, Address, Bytes, BytesN, Env, Symbol, TryFromVal, Val,
-    Vec,
+    contract, contractimpl, contracttype, Address, Bytes, BytesN, Env, Symbol, TryFromVal, Val, Vec,
 };
 
 const ISSUER_SOURCE: &str = "issuer";
@@ -183,13 +182,14 @@ pub struct PendingConfigChange {
     pub executes_at: u64,
 }
 
+/// Last published NAV reading and its Ed25519 signature, stored as an on-chain audit trail and
+/// exposed via `nav_record` so callers can inspect and re-verify the signed attestation.
 #[contracttype]
-#[derive(Clone)]
-struct NavRecord {
-    value: i128,
-    ts: u64,
-    /// Audit-trail only — see the module doc comment on why this isn't verified on-chain.
-    sig: BytesN<64>,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NavRecord {
+    pub value: i128,
+    pub ts: u64,
+    pub sig: BytesN<64>,
 }
 
 #[contracttype]
@@ -464,11 +464,7 @@ fn read_all_sources(env: &Env, asset: &Address) -> Vec<PriceSource> {
     let mut out = Vec::new(env);
     for name in names.iter() {
         let key = DataKey::Source(asset.clone(), name.clone());
-        if let Some(source) = env
-            .storage()
-            .persistent()
-            .get::<_, PriceSource>(&key)
-        {
+        if let Some(source) = env.storage().persistent().get::<_, PriceSource>(&key) {
             ttl::extend_persistent(env, &key);
             out.push_back(source);
         }
@@ -520,10 +516,18 @@ fn is_fresh(env: &Env, source: &PriceSource, max_staleness_s: u64) -> bool {
 /// publisher, the issuer and the network).
 pub const MAX_FUTURE_SKEW_S: u64 = 60;
 
-/// Rejects a reading that cannot be a price: non-positive, or dated further ahead than clock skew
-/// explains.
+/// The largest price a reading may carry: 1,000,000,000.0000000 in the 7-decimal fixed point every
+/// price uses (`PRICE_SCALE`), so 10^16 stored. The band and move checks multiply a price
+/// difference by 10_000 and this keeps that product far below `i128::MAX` (about 1.7 * 10^38),
+/// while leaving every real asset price a wide margin. A reading above it is almost always a unit
+/// mistake (stroops sent where a scaled price was expected).
+pub const MAX_PRICE: i128 = 1_000_000_000 * PRICE_SCALE;
+
+/// Rejects a reading that cannot be a price: non-positive, above [`MAX_PRICE`], or dated further
+/// ahead than clock skew explains.
 fn require_sane_reading(env: &Env, value: i128, ts: u64) {
     assert!(value > 0, "price-guard: price must be positive");
+    assert!(value <= MAX_PRICE, "price-guard: price exceeds the maximum");
     assert!(
         ts <= env.ledger().timestamp().saturating_add(MAX_FUTURE_SKEW_S),
         "price-guard: reading is dated in the future"
@@ -578,6 +582,18 @@ mod alloc_free_sort {
     }
 }
 
+/// True when `diff`, in bps of `base`, is more than `band_bps`. `base` must be positive and `diff`
+/// non-negative. A deviation too large to represent in `i128` cannot be inside any band, so it
+/// counts as outside rather than trapping: a trap here would revert every later publish and read
+/// until the offending reading aged out. [`MAX_PRICE`] keeps real readings far from that point, so
+/// this only matters for a value stored before the cap existed.
+fn deviation_exceeds_band(diff: i128, base: i128, band_bps: u32) -> bool {
+    match diff.checked_mul(10_000) {
+        Some(scaled) => scaled / base > band_bps as i128,
+        None => true,
+    }
+}
+
 /// True when the spread between the lowest and highest value, in bps of the lowest, is at most
 /// `band_bps` (inclusive). Fewer than two values are trivially within band; a non-positive
 /// minimum never is.
@@ -590,8 +606,7 @@ fn within_band(values: &[i128], band_bps: u32) -> bool {
     if min <= 0 {
         return false;
     }
-    let deviation_bps = ((max - min) * 10_000) / min;
-    deviation_bps <= band_bps as i128
+    !deviation_exceeds_band(max - min, min, band_bps)
 }
 
 /// Records `to` as `asset`'s latest status and emits `status_changed` when it differs from the
@@ -620,10 +635,7 @@ fn check_and_emit_status_change(env: &Env, asset: &Address, to: PriceStatus, val
 /// with `ts = 0` until the next `Ok` evaluation rewrites it.
 fn read_last_good(env: &Env, asset: &Address) -> Option<LastGood> {
     let key = DataKey::LastGood(asset.clone());
-    let raw: Val = env
-        .storage()
-        .persistent()
-        .get(&key)?;
+    let raw: Val = env.storage().persistent().get(&key)?;
     ttl::extend_persistent(env, &key);
     if let Ok(value) = i128::try_from_val(env, &raw) {
         return Some(LastGood { value, ts: 0 });
@@ -671,11 +683,7 @@ fn evaluate(env: &Env, asset: Address) -> GuardedPrice {
     let last_good_val = last_good.as_ref().map(|lg| lg.value);
     let last_good_ts = last_good.as_ref().map_or(0, |lg| lg.ts);
     let halted_key = DataKey::Halted(asset.clone());
-    let already_halted: bool = env
-        .storage()
-        .persistent()
-        .get(&halted_key)
-        .unwrap_or(false);
+    let already_halted: bool = env.storage().persistent().get(&halted_key).unwrap_or(false);
 
     let now = env.ledger().timestamp();
 
@@ -709,14 +717,17 @@ fn evaluate(env: &Env, asset: Address) -> GuardedPrice {
         };
     }
 
-    let mut plain_values: alloc_free_sort::SortBuf =
-        alloc_free_sort::SortBuf::from(&fresh_values);
+    let mut plain_values: alloc_free_sort::SortBuf = alloc_free_sort::SortBuf::from(&fresh_values);
     plain_values.sort();
     let len = plain_values.len();
     let median_value = if len % 2 == 1 {
         plain_values.get(len / 2)
     } else {
-        (plain_values.get(len / 2 - 1) + plain_values.get(len / 2)) / 2
+        // `lo + (hi - lo) / 2` equals `(lo + hi) / 2` for the positive values kept here, without
+        // an intermediate sum that can overflow.
+        let lo = plain_values.get(len / 2 - 1);
+        let hi = plain_values.get(len / 2);
+        lo + (hi - lo) / 2
     };
 
     let mut as_array: [i128; 8] = [0; 8];
@@ -737,17 +748,17 @@ fn evaluate(env: &Env, asset: Address) -> GuardedPrice {
 
     if let Some(last) = last_good_val {
         if last > 0 {
-            let move_bps = (((median_value - last).abs()) * 10_000) / last;
-            if move_bps > config.daily_move_band_bps as i128 {
+            let moved_too_far = deviation_exceeds_band(
+                (median_value - last).abs(),
+                last,
+                config.daily_move_band_bps,
+            );
+            if moved_too_far {
                 let halted_key = DataKey::Halted(asset.clone());
-                env.storage()
-                    .persistent()
-                    .set(&halted_key, &true);
+                env.storage().persistent().set(&halted_key, &true);
                 ttl::extend_persistent(env, &halted_key);
                 let pending_key = DataKey::PendingHaltValue(asset.clone());
-                env.storage()
-                    .persistent()
-                    .set(&pending_key, &median_value);
+                env.storage().persistent().set(&pending_key, &median_value);
                 ttl::extend_persistent(env, &pending_key);
                 env.events().publish(
                     (Symbol::new(env, "halt_latched"), asset.clone()),
@@ -770,35 +781,29 @@ fn evaluate(env: &Env, asset: Address) -> GuardedPrice {
     // publisher ramping the price a little on every publish eventually trips the window band even
     // though every single step passed the daily band.
     let ref_key = DataKey::RollingReference(asset.clone());
-    let rolling_ref: Option<i128> = env
-        .storage()
-        .persistent()
-        .get(&ref_key);
+    let rolling_ref: Option<i128> = env.storage().persistent().get(&ref_key);
     if rolling_ref.is_some() {
         ttl::extend_persistent(env, &ref_key);
     }
     let ref_ts_key = DataKey::RollingReferenceUpdated(asset.clone());
-    let rolling_ref_ts: Option<u64> = env
-        .storage()
-        .persistent()
-        .get(&ref_ts_key);
+    let rolling_ref_ts: Option<u64> = env.storage().persistent().get(&ref_ts_key);
     if rolling_ref_ts.is_some() {
         ttl::extend_persistent(env, &ref_ts_key);
     }
 
     if let Some(reference) = rolling_ref {
         if reference > 0 {
-            let drift_bps = (((median_value - reference).abs()) * 10_000) / reference;
-            if drift_bps > config.window_move_band_bps as i128 {
+            let drifted_too_far = deviation_exceeds_band(
+                (median_value - reference).abs(),
+                reference,
+                config.window_move_band_bps,
+            );
+            if drifted_too_far {
                 let halted_key = DataKey::Halted(asset.clone());
-                env.storage()
-                    .persistent()
-                    .set(&halted_key, &true);
+                env.storage().persistent().set(&halted_key, &true);
                 ttl::extend_persistent(env, &halted_key);
                 let pending_key = DataKey::PendingHaltValue(asset.clone());
-                env.storage()
-                    .persistent()
-                    .set(&pending_key, &median_value);
+                env.storage().persistent().set(&pending_key, &median_value);
                 ttl::extend_persistent(env, &pending_key);
                 // Report the last good value, like every other Halted path, not the older reference.
                 let held = last_good_val.unwrap_or(reference);
@@ -827,14 +832,10 @@ fn evaluate(env: &Env, asset: Address) -> GuardedPrice {
     // what makes a slow ramp accumulate against a fixed baseline instead of chasing the price.
     if rolling_ref_ts.map_or(true, |ts| now.saturating_sub(ts) >= config.window_seconds) {
         let ref_key = DataKey::RollingReference(asset.clone());
-        env.storage()
-            .persistent()
-            .set(&ref_key, &median_value);
+        env.storage().persistent().set(&ref_key, &median_value);
         ttl::extend_persistent(env, &ref_key);
         let ref_ts_key = DataKey::RollingReferenceUpdated(asset.clone());
-        env.storage()
-            .persistent()
-            .set(&ref_ts_key, &now);
+        env.storage().persistent().set(&ref_ts_key, &now);
         ttl::extend_persistent(env, &ref_ts_key);
     }
 
@@ -975,10 +976,7 @@ impl PriceGuard {
         ttl::extend_instance(&env);
 
         let config_key = DataKey::Config(asset.clone());
-        let existing: Option<AssetGuardConfig> = env
-            .storage()
-            .persistent()
-            .get(&config_key);
+        let existing: Option<AssetGuardConfig> = env.storage().persistent().get(&config_key);
         if let Some(old) = existing {
             let is_loosening = band_bps > old.band_bps
                 || daily_move_band_bps > old.daily_move_band_bps
@@ -1006,10 +1004,9 @@ impl PriceGuard {
         // same values is enough to list it.
         track_asset(&env, &asset);
         let status_key = DataKey::LastStatus(asset.clone());
-        env.storage().persistent().set(
-            &status_key,
-            &PriceStatus::Degraded,
-        );
+        env.storage()
+            .persistent()
+            .set(&status_key, &PriceStatus::Degraded);
         ttl::extend_persistent(&env, &status_key);
         env.events().publish(
             (Symbol::new(&env, "configure_asset"), asset),
@@ -1036,7 +1033,10 @@ impl PriceGuard {
         admin.require_auth();
         access::require_admin(&env);
         ttl::extend_instance(&env);
-        assert!(!asset_code.is_empty(), "price-guard: asset code must not be empty");
+        assert!(
+            !asset_code.is_empty(),
+            "price-guard: asset code must not be empty"
+        );
         // The code is part of every signed NAV message (#90). Rebinding it would let a signature
         // made for another asset's code verify here, with no timelock, so it is bound once.
         let code_key = DataKey::AssetCode(asset.clone());
@@ -1050,19 +1050,14 @@ impl PriceGuard {
         env.storage().persistent().set(&code_key, &asset_code);
         ttl::extend_persistent(&env, &code_key);
         let key = DataKey::IssuerPubKey(asset.clone());
-        let existing: Option<BytesN<32>> = env
-            .storage()
-            .persistent()
-            .get(&key);
+        let existing: Option<BytesN<32>> = env.storage().persistent().get(&key);
         if let Some(old) = existing {
             assert!(
                 old == issuer_pubkey,
                 "price-guard: rotating issuer key must be queued via queue_config"
             );
         }
-        env.storage()
-            .persistent()
-            .set(&key, &issuer_pubkey);
+        env.storage().persistent().set(&key, &issuer_pubkey);
         ttl::extend_persistent(&env, &key);
         env.events().publish(
             (Symbol::new(&env, "configure_issuer_key"), asset),
@@ -1089,7 +1084,12 @@ impl PriceGuard {
     /// (the per-asset form of the old global flag's first-call rule). Otherwise, turning a
     /// requirement that is in force off must be queued via
     /// `queue_config(ConfigChange::RequireNavSignature(asset, false))` and wait out the 48h timelock.
-    pub fn configure_signature_requirement(env: Env, admin: Address, asset: Address, required: bool) {
+    pub fn configure_signature_requirement(
+        env: Env,
+        admin: Address,
+        asset: Address,
+        required: bool,
+    ) {
         admin.require_auth();
         access::require_admin(&env);
         ttl::extend_instance(&env);
@@ -1098,12 +1098,12 @@ impl PriceGuard {
             let bringing_up =
                 !env.storage().persistent().has(&key) && !has_published_readings(&env, &asset);
             if !bringing_up && require_nav_signature(&env, &asset) {
-                panic!("price-guard: disabling signature requirement must be queued via queue_config");
+                panic!(
+                    "price-guard: disabling signature requirement must be queued via queue_config"
+                );
             }
         }
-        env.storage()
-            .persistent()
-            .set(&key, &required);
+        env.storage().persistent().set(&key, &required);
         ttl::extend_persistent(&env, &key);
         env.events().publish(
             (Symbol::new(&env, "configure_signature_requirement"), asset),
@@ -1113,13 +1113,7 @@ impl PriceGuard {
 
     /// Admin-only. Allows or disallows an independent price source for an asset.
     /// Reserving `issuer` for `publish_nav`.
-    pub fn configure_source(
-        env: Env,
-        admin: Address,
-        asset: Address,
-        name: Symbol,
-        enabled: bool,
-    ) {
+    pub fn configure_source(env: Env, admin: Address, asset: Address, name: Symbol, enabled: bool) {
         admin.require_auth();
         access::require_admin(&env);
         ttl::extend_instance(&env);
@@ -1204,10 +1198,8 @@ impl PriceGuard {
             .remove(&DataKey::SourceMaxStaleness(asset.clone(), name.clone()));
         remove_source_internal(&env, &asset, &name);
 
-        env.events().publish(
-            (Symbol::new(&env, "source_removed"), asset.clone()),
-            name,
-        );
+        env.events()
+            .publish((Symbol::new(&env, "source_removed"), asset.clone()), name);
 
         evaluate(&env, asset);
     }
@@ -1277,9 +1269,7 @@ impl PriceGuard {
                     .get(&key)
                     .expect("price-guard: asset not configured");
                 config.band_bps = val;
-                env.storage()
-                    .persistent()
-                    .set(&key, &config);
+                env.storage().persistent().set(&key, &config);
                 ttl::extend_persistent(&env, &key);
             }
             ConfigChange::DailyMoveBandBps(asset, val) => {
@@ -1290,9 +1280,7 @@ impl PriceGuard {
                     .get(&key)
                     .expect("price-guard: asset not configured");
                 config.daily_move_band_bps = val;
-                env.storage()
-                    .persistent()
-                    .set(&key, &config);
+                env.storage().persistent().set(&key, &config);
                 ttl::extend_persistent(&env, &key);
             }
             ConfigChange::WindowSeconds(asset, val) => {
@@ -1303,9 +1291,7 @@ impl PriceGuard {
                     .get(&key)
                     .expect("price-guard: asset not configured");
                 config.window_seconds = val;
-                env.storage()
-                    .persistent()
-                    .set(&key, &config);
+                env.storage().persistent().set(&key, &config);
                 ttl::extend_persistent(&env, &key);
             }
             ConfigChange::WindowMoveBandBps(asset, val) => {
@@ -1316,9 +1302,7 @@ impl PriceGuard {
                     .get(&key)
                     .expect("price-guard: asset not configured");
                 config.window_move_band_bps = val;
-                env.storage()
-                    .persistent()
-                    .set(&key, &config);
+                env.storage().persistent().set(&key, &config);
                 ttl::extend_persistent(&env, &key);
             }
             ConfigChange::MaxStalenessSeconds(asset, val) => {
@@ -1329,9 +1313,7 @@ impl PriceGuard {
                     .get(&key)
                     .expect("price-guard: asset not configured");
                 config.max_staleness_s = val;
-                env.storage()
-                    .persistent()
-                    .set(&key, &config);
+                env.storage().persistent().set(&key, &config);
                 ttl::extend_persistent(&env, &key);
             }
             ConfigChange::Asset(asset, band, daily, win_sec, win_move, staleness) => {
@@ -1343,23 +1325,17 @@ impl PriceGuard {
                     window_move_band_bps: win_move,
                     max_staleness_s: staleness,
                 };
-                env.storage()
-                    .persistent()
-                    .set(&key, &config);
+                env.storage().persistent().set(&key, &config);
                 ttl::extend_persistent(&env, &key);
             }
             ConfigChange::IssuerPubKey(asset, key_val) => {
                 let key = DataKey::IssuerPubKey(asset);
-                env.storage()
-                    .persistent()
-                    .set(&key, &key_val);
+                env.storage().persistent().set(&key, &key_val);
                 ttl::extend_persistent(&env, &key);
             }
             ConfigChange::RequireNavSignature(asset, val) => {
                 let key = DataKey::RequireNavSignature(asset);
-                env.storage()
-                    .persistent()
-                    .set(&key, &val);
+                env.storage().persistent().set(&key, &val);
                 ttl::extend_persistent(&env, &key);
             }
             ConfigChange::SourceMaxStaleness(asset, name, val) => {
@@ -1417,11 +1393,7 @@ impl PriceGuard {
     pub fn halt_info(env: Env, asset: Address) -> Option<HaltInfo> {
         ttl::extend_instance(&env);
         let halted_key = DataKey::Halted(asset.clone());
-        let halted: bool = env
-            .storage()
-            .persistent()
-            .get(&halted_key)
-            .unwrap_or(false);
+        let halted: bool = env.storage().persistent().get(&halted_key).unwrap_or(false);
         if !halted {
             return None;
         }
@@ -1470,11 +1442,9 @@ impl PriceGuard {
                 .expect("price-guard: no issuer public key configured for asset (call configure_issuer_key)");
             ttl::extend_persistent(&env, &key);
             let code_key = DataKey::AssetCode(asset.clone());
-            let asset_code: Bytes = env
-                .storage()
-                .persistent()
-                .get(&code_key)
-                .expect("price-guard: no asset code configured for asset (call configure_issuer_key)");
+            let asset_code: Bytes = env.storage().persistent().get(&code_key).expect(
+                "price-guard: no asset code configured for asset (call configure_issuer_key)",
+            );
             ttl::extend_persistent(&env, &code_key);
             let message = build_nav_message(
                 &env,
@@ -1489,10 +1459,9 @@ impl PriceGuard {
         }
 
         let nav_key = DataKey::NavRecord(asset.clone());
-        env.storage().persistent().set(
-            &nav_key,
-            &NavRecord { value, ts, sig },
-        );
+        env.storage()
+            .persistent()
+            .set(&nav_key, &NavRecord { value, ts, sig });
         ttl::extend_persistent(&env, &nav_key);
 
         let name = Symbol::new(&env, ISSUER_SOURCE);
@@ -1505,6 +1474,18 @@ impl PriceGuard {
         );
 
         evaluate(&env, asset);
+    }
+
+    /// Returns the last published NAV record (value, timestamp, and Ed25519 signature) for `asset`,
+    /// or `None` if no NAV has been published yet. Allows callers to re-verify the stored signature
+    /// against the configured issuer public key.
+    pub fn nav_record(env: Env, asset: Address) -> Option<NavRecord> {
+        let key = DataKey::NavRecord(asset);
+        let record: Option<NavRecord> = env.storage().persistent().get(&key);
+        if record.is_some() {
+            ttl::extend_persistent(&env, &key);
+        }
+        record
     }
 
     /// PRD §6.4's other inputs: the independent SEP-40 feed and the last observed redemption
@@ -1647,33 +1628,22 @@ impl PriceGuard {
         let now = env.ledger().timestamp();
         let mut new_last_good = 0i128;
         let pending_key = DataKey::PendingHaltValue(asset.clone());
-        if let Some(pending) = env
-            .storage()
-            .persistent()
-            .get::<_, i128>(&pending_key)
-        {
+        if let Some(pending) = env.storage().persistent().get::<_, i128>(&pending_key) {
             write_last_good(&env, &asset, pending, now);
             new_last_good = pending;
             let ref_key = DataKey::RollingReference(asset.clone());
-            env.storage()
-                .persistent()
-                .set(&ref_key, &pending);
+            env.storage().persistent().set(&ref_key, &pending);
             ttl::extend_persistent(&env, &ref_key);
             let ref_ts_key = DataKey::RollingReferenceUpdated(asset.clone());
-            env.storage()
-                .persistent()
-                .set(
-                    &ref_ts_key,
-                    &now,
-                );
+            env.storage().persistent().set(&ref_ts_key, &now);
             ttl::extend_persistent(&env, &ref_ts_key);
-            env.storage()
-                .persistent()
-                .remove(&pending_key);
+            env.storage().persistent().remove(&pending_key);
         } else if let Some(last) = read_last_good(&env, &asset) {
             new_last_good = last.value;
         }
-        env.storage().persistent().remove(&DataKey::Halted(asset.clone()));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Halted(asset.clone()));
 
         env.events().publish(
             (Symbol::new(&env, "halt_cleared"), asset.clone()),
@@ -1702,7 +1672,14 @@ mod test {
         band_bps: u32,
         daily_move_band_bps: u32,
         max_staleness_s: u64,
-    ) -> (Env, PriceGuardClient<'static>, Address, Address, Address, Address) {
+    ) -> (
+        Env,
+        PriceGuardClient<'static>,
+        Address,
+        Address,
+        Address,
+        Address,
+    ) {
         setup_with_admin_and_window(
             band_bps,
             daily_move_band_bps,
@@ -1718,7 +1695,14 @@ mod test {
         window_seconds: u64,
         window_move_band_bps: u32,
         max_staleness_s: u64,
-    ) -> (Env, PriceGuardClient<'static>, Address, Address, Address, Address) {
+    ) -> (
+        Env,
+        PriceGuardClient<'static>,
+        Address,
+        Address,
+        Address,
+        Address,
+    ) {
         let env = Env::default();
         env.mock_all_auths();
 
@@ -1793,7 +1777,14 @@ mod test {
         band_bps: u32,
         daily_move_band_bps: u32,
         max_staleness_s: u64,
-    ) -> (Env, PriceGuardClient<'static>, Address, Address, Address, Address) {
+    ) -> (
+        Env,
+        PriceGuardClient<'static>,
+        Address,
+        Address,
+        Address,
+        Address,
+    ) {
         let env = Env::default();
         env.mock_all_auths();
 
@@ -1825,8 +1816,7 @@ mod test {
     #[test]
     #[should_panic(expected = "price-guard: already initialized")]
     fn second_initialize_panics_already_initialized() {
-        let (env, client, admin, _publisher, _risk, _asset) =
-            setup_fresh_deployment(50, 100, 3600);
+        let (env, client, admin, _publisher, _risk, _asset) = setup_fresh_deployment(50, 100, 3600);
         let pauser = Address::generate(&env);
         let keeper = Address::generate(&env);
         let publisher = Address::generate(&env);
@@ -1836,8 +1826,7 @@ mod test {
 
     #[test]
     fn signature_requirement_defaults_to_true_and_disabling_allows_zero_signature() {
-        let (env, client, admin, publisher, _risk, asset) =
-            setup_fresh_deployment(50, 100, 3600);
+        let (env, client, admin, publisher, _risk, asset) = setup_fresh_deployment(50, 100, 3600);
         let code = asset_code(&env);
         let zero_sig = BytesN::from_array(&env, &[0u8; 64]);
         let now = env.ledger().timestamp();
@@ -1910,13 +1899,7 @@ mod test {
         let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
         let code = asset_code(&env);
         let sig = BytesN::from_array(&env, &[0u8; 64]);
-        client.publish_nav(
-            &publisher,
-            &asset,
-            &SCALE,
-            &env.ledger().timestamp(),
-            &sig,
-        );
+        client.publish_nav(&publisher, &asset, &SCALE, &env.ledger().timestamp(), &sig);
 
         let price = client.guarded_price(&asset);
         assert_eq!(price.status, PriceStatus::Degraded);
@@ -2309,12 +2292,19 @@ mod test {
     /// #90: rebinding the code would let a signature made for another asset verify at once, with
     /// no timelock, so it is refused.
     #[test]
-    #[should_panic(expected = "price-guard: asset code is already bound for asset and cannot be changed")]
+    #[should_panic(
+        expected = "price-guard: asset code is already bound for asset and cannot be changed"
+    )]
     fn configure_issuer_key_refuses_to_rebind_the_asset_code() {
         let (env, client, admin, _publisher, _risk, asset) = setup_with_admin(50, 10_000, 3600);
         let (pubkey, _) = test_issuer_keypair(&env);
         client.configure_issuer_key(&admin, &asset, &asset_code(&env), &pubkey);
-        client.configure_issuer_key(&admin, &asset, &Bytes::from_slice(&env, b"OTHERASSET"), &pubkey);
+        client.configure_issuer_key(
+            &admin,
+            &asset,
+            &Bytes::from_slice(&env, b"OTHERASSET"),
+            &pubkey,
+        );
     }
 
     #[test]
@@ -2386,7 +2376,14 @@ mod test {
         env.ledger().set_timestamp(1_000);
         let now = env.ledger().timestamp();
         let historical_ts = now - 1;
-        let sig = sign_nav(&env, &client.address, &signing_key, &code, historical_ts, SCALE);
+        let sig = sign_nav(
+            &env,
+            &client.address,
+            &signing_key,
+            &code,
+            historical_ts,
+            SCALE,
+        );
         client.publish_nav(&publisher, &asset, &SCALE, &historical_ts, &sig);
     }
 
@@ -2407,8 +2404,15 @@ mod test {
         for multiple in [2i128, 10, 100] {
             client.publish_source(&publisher, &asset, &feed(&env), &(SCALE * multiple), &now);
             let price = client.guarded_price(&asset);
-            assert_eq!(price.status, PriceStatus::Degraded, "{multiple}x must not be Ok");
-            assert_eq!(price.value, SCALE, "the value stays at the last good price, not the pushed one");
+            assert_eq!(
+                price.status,
+                PriceStatus::Degraded,
+                "{multiple}x must not be Ok"
+            );
+            assert_eq!(
+                price.value, SCALE,
+                "the value stays at the last good price, not the pushed one"
+            );
         }
     }
 
@@ -2438,26 +2442,126 @@ mod test {
         let max_allowed = SCALE + (SCALE * 50) / 10_000;
 
         let steps = [
-            Step { step: 0, feed_value: SCALE, expected_status: PriceStatus::Ok, expected_value: SCALE },
-            Step { step: 1, feed_value: SCALE + 10_000, expected_status: PriceStatus::Ok, expected_value: SCALE + 5_000 },
-            Step { step: 2, feed_value: SCALE + 20_000, expected_status: PriceStatus::Ok, expected_value: SCALE + 10_000 },
-            Step { step: 3, feed_value: SCALE + 30_000, expected_status: PriceStatus::Ok, expected_value: SCALE + 15_000 },
-            Step { step: 4, feed_value: SCALE + 40_000, expected_status: PriceStatus::Ok, expected_value: SCALE + 20_000 },
-            Step { step: 5, feed_value: SCALE + 50_000, expected_status: PriceStatus::Ok, expected_value: SCALE + 25_000 },
-            Step { step: 6, feed_value: SCALE + 60_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 7, feed_value: SCALE + 100_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 8, feed_value: SCALE + 200_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 9, feed_value: SCALE + 300_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 10, feed_value: SCALE + 400_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 11, feed_value: SCALE + 500_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 12, feed_value: SCALE + 400_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 13, feed_value: SCALE + 250_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 14, feed_value: SCALE + 100_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 15, feed_value: SCALE + 60_000, expected_status: PriceStatus::Degraded, expected_value: SCALE + 25_000 },
-            Step { step: 16, feed_value: SCALE + 50_000, expected_status: PriceStatus::Ok, expected_value: SCALE + 25_000 },
-            Step { step: 17, feed_value: SCALE + 40_000, expected_status: PriceStatus::Ok, expected_value: SCALE + 20_000 },
-            Step { step: 18, feed_value: SCALE + 20_000, expected_status: PriceStatus::Ok, expected_value: SCALE + 10_000 },
-            Step { step: 19, feed_value: SCALE, expected_status: PriceStatus::Ok, expected_value: SCALE },
+            Step {
+                step: 0,
+                feed_value: SCALE,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE,
+            },
+            Step {
+                step: 1,
+                feed_value: SCALE + 10_000,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE + 5_000,
+            },
+            Step {
+                step: 2,
+                feed_value: SCALE + 20_000,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE + 10_000,
+            },
+            Step {
+                step: 3,
+                feed_value: SCALE + 30_000,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE + 15_000,
+            },
+            Step {
+                step: 4,
+                feed_value: SCALE + 40_000,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE + 20_000,
+            },
+            Step {
+                step: 5,
+                feed_value: SCALE + 50_000,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 6,
+                feed_value: SCALE + 60_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 7,
+                feed_value: SCALE + 100_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 8,
+                feed_value: SCALE + 200_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 9,
+                feed_value: SCALE + 300_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 10,
+                feed_value: SCALE + 400_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 11,
+                feed_value: SCALE + 500_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 12,
+                feed_value: SCALE + 400_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 13,
+                feed_value: SCALE + 250_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 14,
+                feed_value: SCALE + 100_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 15,
+                feed_value: SCALE + 60_000,
+                expected_status: PriceStatus::Degraded,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 16,
+                feed_value: SCALE + 50_000,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE + 25_000,
+            },
+            Step {
+                step: 17,
+                feed_value: SCALE + 40_000,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE + 20_000,
+            },
+            Step {
+                step: 18,
+                feed_value: SCALE + 20_000,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE + 10_000,
+            },
+            Step {
+                step: 19,
+                feed_value: SCALE,
+                expected_status: PriceStatus::Ok,
+                expected_value: SCALE,
+            },
         ];
 
         assert!(steps.len() >= 15, "table must cover at least 15 steps");
@@ -2481,7 +2585,9 @@ mod test {
             assert!(
                 price.value <= max_allowed,
                 "step {}: price {} must never exceed NAV by more than band ({})",
-                s.step, price.value, max_allowed
+                s.step,
+                price.value,
+                max_allowed
             );
             assert_ne!(
                 price.status,
@@ -2504,7 +2610,13 @@ mod test {
 
         // The NAV goes stale; the attacker keeps pushing the feed. One fresh source is not enough.
         env.ledger().set_timestamp(now + 7_200);
-        client.publish_source(&publisher, &asset, &feed(&env), &(SCALE * 3), &(now + 7_200));
+        client.publish_source(
+            &publisher,
+            &asset,
+            &feed(&env),
+            &(SCALE * 3),
+            &(now + 7_200),
+        );
         let price = client.guarded_price(&asset);
         assert_eq!(price.status, PriceStatus::Degraded);
         assert_eq!(price.value, SCALE);
@@ -2556,7 +2668,11 @@ mod test {
         }
 
         let price = client.guarded_price(&asset);
-        assert_eq!(price.status, PriceStatus::Ok, "realistic yield drift must not halt");
+        assert_eq!(
+            price.status,
+            PriceStatus::Ok,
+            "realistic yield drift must not halt"
+        );
         assert_eq!(price.value, value);
     }
 
@@ -2582,7 +2698,11 @@ mod test {
         }
 
         let price = client.guarded_price(&asset);
-        assert_eq!(price.status, PriceStatus::Halted, "slow ramp must trip the window band");
+        assert_eq!(
+            price.status,
+            PriceStatus::Halted,
+            "slow ramp must trip the window band"
+        );
         // The second step (+1.8% against the reference) trips it; the value held is the last good
         // one, the first step's, the same as for a daily-band halt.
         assert_eq!(price.value, SCALE * 1_009 / 1_000);
@@ -2646,7 +2766,10 @@ mod test {
         let far = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.publish_source(&publisher, &asset, &feed(&env), &SCALE, &(now * 1_000));
         }));
-        assert!(far.is_err(), "a timestamp in the far future must be refused");
+        assert!(
+            far.is_err(),
+            "a timestamp in the far future must be refused"
+        );
     }
 
     #[test]
@@ -2700,7 +2823,13 @@ mod test {
         let feed_name = feed(&env);
 
         // 1. now + MAX_FUTURE_SKEW_S is accepted by publish_source
-        client.publish_source(&publisher, &asset, &feed_name, &SCALE, &(now + MAX_FUTURE_SKEW_S));
+        client.publish_source(
+            &publisher,
+            &asset,
+            &feed_name,
+            &SCALE,
+            &(now + MAX_FUTURE_SKEW_S),
+        );
 
         // 2. now + MAX_FUTURE_SKEW_S + 1 (61s ahead) is refused with panic
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3089,6 +3218,181 @@ mod test {
         );
     }
 
+    // ---- #783: a huge reading must not be able to block later publishes ----
+
+    #[test]
+    #[should_panic(expected = "price-guard: price exceeds the maximum")]
+    fn publish_source_refuses_a_price_above_the_maximum() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        client.publish_source(&publisher, &asset, &feed(&env), &(MAX_PRICE + 1), &now);
+    }
+
+    #[test]
+    fn a_price_above_the_maximum_is_refused_on_both_publish_paths_and_the_maximum_is_not() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        let feed_name = feed(&env);
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+
+        assert!(client
+            .try_publish_source(&publisher, &asset, &feed_name, &(MAX_PRICE + 1), &now)
+            .is_err());
+        assert!(client
+            .try_publish_nav(&publisher, &asset, &(MAX_PRICE + 1), &now, &sig)
+            .is_err());
+        // The size from the report, a scaled price off by a factor of about 10^22.
+        assert!(client
+            .try_publish_source(&publisher, &asset, &feed_name, &(i128::MAX / 2), &now)
+            .is_err());
+        // A refused reading leaves nothing behind.
+        assert_eq!(client.guarded_price(&asset).sources.len(), 0);
+
+        // The cap itself is a price.
+        client.publish_source(&publisher, &asset, &feed_name, &MAX_PRICE, &now);
+        client.publish_nav(&publisher, &asset, &MAX_PRICE, &now, &sig);
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.sources.len(), 2);
+        assert_eq!(price.status, PriceStatus::Ok);
+        assert_eq!(price.value, MAX_PRICE);
+    }
+
+    #[test]
+    fn the_largest_price_beside_a_normal_one_degrades_and_the_next_publish_recovers() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        let feed_name = feed(&env);
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+
+        client.publish_source(&publisher, &asset, &feed_name, &MAX_PRICE, &now);
+        // Before the fix this publish trapped, and so did every one after it until the large
+        // reading was older than `max_staleness_s`.
+        client.publish_nav(&publisher, &asset, &SCALE, &now, &sig);
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Degraded);
+
+        // The publisher corrects the mistaken feed straight away.
+        client.publish_source(&publisher, &asset, &feed_name, &SCALE, &now);
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Ok);
+        assert_eq!(price.value, SCALE);
+    }
+
+    #[test]
+    fn the_median_of_two_large_prices_does_not_overflow() {
+        let (env, client, publisher, _risk, asset) = setup(10_000, 10_000, 3600);
+        let now = env.ledger().timestamp();
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        client.publish_source(&publisher, &asset, &feed(&env), &MAX_PRICE, &now);
+        client.publish_nav(&publisher, &asset, &(MAX_PRICE - 1), &now, &sig);
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Ok);
+        // (MAX_PRICE - 1 + MAX_PRICE) / 2, rounded down.
+        assert_eq!(price.value, MAX_PRICE - 1);
+    }
+
+    #[test]
+    fn within_band_never_traps() {
+        assert!(!within_band(&[1, i128::MAX], 50));
+        assert!(!within_band(&[1, i128::MAX], u32::MAX));
+        assert!(!within_band(&[i128::MAX / 2, i128::MAX], 50));
+        assert!(within_band(&[i128::MAX - 1, i128::MAX], 50));
+        // The ordinary cases still behave as before: exactly on the band is inside it.
+        assert!(within_band(&[SCALE, SCALE + SCALE / 200], 50));
+        assert!(!within_band(&[SCALE, SCALE + SCALE / 100], 50));
+        assert!(within_band(&[SCALE], 0));
+    }
+
+    #[test]
+    fn a_deviation_too_large_to_represent_counts_as_outside_the_band() {
+        assert!(!deviation_exceeds_band(50_000, SCALE, 50));
+        assert!(deviation_exceeds_band(60_000, SCALE, 50));
+        let largest_exact = i128::MAX / 10_000;
+        assert!(deviation_exceeds_band(largest_exact, 1, u32::MAX));
+        assert!(deviation_exceeds_band(largest_exact + 1, 1, u32::MAX));
+        // Even a 100% deviation of a value that large is reported as outside the widest band,
+        // because the check fails safe instead of reverting.
+        assert!(deviation_exceeds_band(
+            i128::MAX / 2,
+            i128::MAX / 2,
+            u32::MAX
+        ));
+    }
+
+    /// Values stored before the cap existed can still be huge. They must degrade or halt the
+    /// asset, never trap, so a later publish cannot be stuck behind them.
+    #[test]
+    fn a_stored_value_above_the_cap_cannot_make_the_band_check_trap() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        let feed_name = feed(&env);
+        env.as_contract(&client.address, || {
+            track_source_name(&env, &asset, &feed_name);
+            write_source(&env, &asset, &feed_name, i128::MAX / 2, now);
+        });
+        client.publish_nav(
+            &publisher,
+            &asset,
+            &SCALE,
+            &now,
+            &BytesN::from_array(&env, &[0u8; 64]),
+        );
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Degraded);
+    }
+
+    #[test]
+    fn two_stored_values_near_the_integer_limit_have_a_median_without_overflow() {
+        let (env, client, _publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        env.as_contract(&client.address, || {
+            for (name, value) in [("redston", i128::MAX - 1), ("issuer", i128::MAX)] {
+                let name = Symbol::new(&env, name);
+                track_source_name(&env, &asset, &name);
+                write_source(&env, &asset, &name, value, now);
+            }
+        });
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Ok);
+        assert_eq!(price.value, i128::MAX - 1);
+    }
+
+    #[test]
+    fn a_stored_last_good_above_the_cap_cannot_make_the_daily_move_check_trap() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        env.as_contract(&client.address, || {
+            let key = DataKey::LastGood(asset.clone());
+            env.storage().persistent().set(
+                &key,
+                &LastGood {
+                    value: i128::MAX / 2,
+                    ts: now,
+                },
+            );
+        });
+        client.publish_source(&publisher, &asset, &feed(&env), &SCALE, &now);
+        client.publish_nav(&publisher, &asset, &SCALE, &now, &sig);
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Halted);
+        assert_eq!(price.value, i128::MAX / 2);
+    }
+
+    #[test]
+    fn a_stored_rolling_reference_above_the_cap_cannot_make_the_window_check_trap() {
+        let (env, client, publisher, _risk, asset) = setup(50, 10_000, 3600);
+        let now = env.ledger().timestamp();
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        env.as_contract(&client.address, || {
+            let key = DataKey::RollingReference(asset.clone());
+            env.storage().persistent().set(&key, &(i128::MAX / 2));
+            let ts_key = DataKey::RollingReferenceUpdated(asset.clone());
+            env.storage().persistent().set(&ts_key, &now);
+        });
+        client.publish_source(&publisher, &asset, &feed(&env), &SCALE, &now);
+        client.publish_nav(&publisher, &asset, &SCALE, &now, &sig);
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Halted);
+    }
+
     #[test]
     fn a_reading_that_ages_into_staleness_stops_counting() {
         let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
@@ -3143,7 +3447,10 @@ mod test {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.publish_source(&stranger, &asset, &source, &SCALE, &now);
         }));
-        assert!(result.is_err(), "only the stored price publisher may publish");
+        assert!(
+            result.is_err(),
+            "only the stored price publisher may publish"
+        );
     }
 
     #[test]
@@ -3266,24 +3573,36 @@ mod test {
         // 1. configure_asset event
         client.configure_asset(&admin, &asset, &50, &100, &86_400, &100, &3600);
         let events = env.events().all();
-        assert!(has_event(&events, "configure_asset"), "configure_asset event must be emitted");
+        assert!(
+            has_event(&events, "configure_asset"),
+            "configure_asset event must be emitted"
+        );
 
         // 2. configure_issuer_key event
         let (pubkey, _) = test_issuer_keypair(&env);
         client.configure_issuer_key(&admin, &asset, &asset_code(&env), &pubkey);
         let events = env.events().all();
-        assert!(has_event(&events, "configure_issuer_key"), "configure_issuer_key event must be emitted");
+        assert!(
+            has_event(&events, "configure_issuer_key"),
+            "configure_issuer_key event must be emitted"
+        );
 
         // 3. configure_signature_requirement event
         client.configure_signature_requirement(&admin, &asset, &false);
         let events = env.events().all();
-        assert!(has_event(&events, "configure_signature_requirement"), "configure_signature_requirement event must be emitted");
+        assert!(
+            has_event(&events, "configure_signature_requirement"),
+            "configure_signature_requirement event must be emitted"
+        );
 
         // 3b. configure_source event
         let feed_name = feed(&env);
         client.configure_source(&admin, &asset, &feed_name, &true);
         let events = env.events().all();
-        assert!(has_event(&events, "configure_source"), "configure_source event must be emitted");
+        assert!(
+            has_event(&events, "configure_source"),
+            "configure_source event must be emitted"
+        );
 
         // 4. nav_published event
         let code = asset_code(&env);
@@ -3291,25 +3610,40 @@ mod test {
         let now = env.ledger().timestamp();
         client.publish_nav(&price_publisher, &asset, &SCALE, &now, &sig);
         let events = env.events().all();
-        assert!(has_event(&events, "nav_published"), "nav_published event must be emitted");
+        assert!(
+            has_event(&events, "nav_published"),
+            "nav_published event must be emitted"
+        );
 
         // 5. source_published event & status_changed event (from Degraded -> Ok)
         client.publish_source(&price_publisher, &asset, &feed(&env), &SCALE, &now);
         let events = env.events().all();
-        assert!(has_event(&events, "source_published"), "source_published event must be emitted");
-        assert!(has_event(&events, "status_changed"), "status_changed event must be emitted");
+        assert!(
+            has_event(&events, "source_published"),
+            "source_published event must be emitted"
+        );
+        assert!(
+            has_event(&events, "status_changed"),
+            "status_changed event must be emitted"
+        );
 
         // 6. halt_latched event & status_changed event (from Ok -> Halted)
         let jumped = SCALE * 2;
         client.publish_nav(&price_publisher, &asset, &jumped, &now, &sig);
         client.publish_source(&price_publisher, &asset, &feed(&env), &jumped, &now);
         let events = env.events().all();
-        assert!(has_event(&events, "halt_latched"), "halt_latched event must be emitted");
+        assert!(
+            has_event(&events, "halt_latched"),
+            "halt_latched event must be emitted"
+        );
 
         // 7. halt_cleared event & status_changed event (from Halted -> Ok)
         client.confirm_halt_cleared(&risk, &asset);
         let events = env.events().all();
-        assert!(has_event(&events, "halt_cleared"), "halt_cleared event must be emitted");
+        assert!(
+            has_event(&events, "halt_cleared"),
+            "halt_cleared event must be emitted"
+        );
     }
 
     #[test]
@@ -3325,7 +3659,15 @@ mod test {
             invoke: &MockAuthInvoke {
                 contract: &client.address,
                 fn_name: "configure_asset",
-                args: (stranger.clone(), new_asset.clone(), 60u32, 120u32, 86_400u64, 100u32, 1800u64)
+                args: (
+                    stranger.clone(),
+                    new_asset.clone(),
+                    60u32,
+                    120u32,
+                    86_400u64,
+                    100u32,
+                    1800u64,
+                )
                     .into_val(&env),
                 sub_invokes: &[],
             },
@@ -3333,7 +3675,10 @@ mod test {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.configure_asset(&stranger, &new_asset, &60, &120, &86_400, &100, &1800);
         }));
-        assert!(result.is_err(), "only the stored admin may configure an asset");
+        assert!(
+            result.is_err(),
+            "only the stored admin may configure an asset"
+        );
 
         // Scoped auths cannot be built for generated contract addresses, so the real admin's
         // success path runs under mock_all_auths like the rest of this module.
@@ -3354,14 +3699,23 @@ mod test {
             invoke: &MockAuthInvoke {
                 contract: &client.address,
                 fn_name: "configure_issuer_key",
-                args: (stranger.clone(), asset.clone(), asset_code(&env), pubkey.clone()).into_val(&env),
+                args: (
+                    stranger.clone(),
+                    asset.clone(),
+                    asset_code(&env),
+                    pubkey.clone(),
+                )
+                    .into_val(&env),
                 sub_invokes: &[],
             },
         }]);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.configure_issuer_key(&stranger, &asset, &asset_code(&env), &pubkey);
         }));
-        assert!(result.is_err(), "only the stored admin may configure issuer key");
+        assert!(
+            result.is_err(),
+            "only the stored admin may configure issuer key"
+        );
 
         // Scoped auths cannot be built for generated contract addresses, so the real admin's
         // success path runs under mock_all_auths like the rest of this module.
@@ -3388,7 +3742,10 @@ mod test {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.configure_signature_requirement(&stranger, &asset, &true);
         }));
-        assert!(result.is_err(), "only the stored admin may configure signature requirement");
+        assert!(
+            result.is_err(),
+            "only the stored admin may configure signature requirement"
+        );
 
         // Scoped auths cannot be built for generated contract addresses, so the real admin's
         // success path runs under mock_all_auths like the rest of this module.
@@ -3458,11 +3815,11 @@ mod test {
         let sig1 = BytesN::from_array(
             &env,
             &[
-                0xb8, 0x25, 0xb2, 0x8d, 0xbb, 0xc2, 0x33, 0x29, 0x16, 0x12, 0xd6, 0x73, 0xa6,
-                0x24, 0x1e, 0x3d, 0x43, 0x7c, 0xf7, 0x06, 0xff, 0x81, 0x70, 0x57, 0x4e, 0xe2,
-                0x9f, 0xfb, 0x46, 0x98, 0xc2, 0xe5, 0x22, 0x87, 0x34, 0x85, 0x66, 0xbb, 0xff,
-                0x6f, 0x6f, 0x9a, 0xcd, 0x07, 0x18, 0xf9, 0xa4, 0x8b, 0xa2, 0xba, 0xde, 0xf4,
-                0x53, 0xec, 0xca, 0xe3, 0x21, 0x6a, 0xd3, 0x50, 0x85, 0x5e, 0xbb, 0x09,
+                0xb8, 0x25, 0xb2, 0x8d, 0xbb, 0xc2, 0x33, 0x29, 0x16, 0x12, 0xd6, 0x73, 0xa6, 0x24,
+                0x1e, 0x3d, 0x43, 0x7c, 0xf7, 0x06, 0xff, 0x81, 0x70, 0x57, 0x4e, 0xe2, 0x9f, 0xfb,
+                0x46, 0x98, 0xc2, 0xe5, 0x22, 0x87, 0x34, 0x85, 0x66, 0xbb, 0xff, 0x6f, 0x6f, 0x9a,
+                0xcd, 0x07, 0x18, 0xf9, 0xa4, 0x8b, 0xa2, 0xba, 0xde, 0xf4, 0x53, 0xec, 0xca, 0xe3,
+                0x21, 0x6a, 0xd3, 0x50, 0x85, 0x5e, 0xbb, 0x09,
             ],
         );
         env.crypto().ed25519_verify(&pubkey, &msg1, &sig1);
@@ -3488,11 +3845,11 @@ mod test {
         let sig2 = BytesN::from_array(
             &env,
             &[
-                0xbe, 0x29, 0x08, 0x25, 0x52, 0x96, 0xc8, 0xb8, 0x07, 0x47, 0x76, 0x6c, 0xb7,
-                0x44, 0xd6, 0x98, 0x61, 0x65, 0x96, 0xa3, 0x4a, 0x83, 0xc0, 0xc4, 0x1d, 0xb2,
-                0x50, 0x37, 0xb5, 0x1f, 0xae, 0xd7, 0x26, 0x05, 0xe1, 0x87, 0x9e, 0xc9, 0x4c,
-                0x16, 0x71, 0x04, 0x02, 0x7a, 0x1a, 0xf7, 0x48, 0x4f, 0x82, 0x7d, 0xb3, 0xf4,
-                0xb0, 0x69, 0xee, 0xad, 0x38, 0x1c, 0xed, 0xeb, 0xc8, 0xc4, 0xbe, 0x0b,
+                0xbe, 0x29, 0x08, 0x25, 0x52, 0x96, 0xc8, 0xb8, 0x07, 0x47, 0x76, 0x6c, 0xb7, 0x44,
+                0xd6, 0x98, 0x61, 0x65, 0x96, 0xa3, 0x4a, 0x83, 0xc0, 0xc4, 0x1d, 0xb2, 0x50, 0x37,
+                0xb5, 0x1f, 0xae, 0xd7, 0x26, 0x05, 0xe1, 0x87, 0x9e, 0xc9, 0x4c, 0x16, 0x71, 0x04,
+                0x02, 0x7a, 0x1a, 0xf7, 0x48, 0x4f, 0x82, 0x7d, 0xb3, 0xf4, 0xb0, 0x69, 0xee, 0xad,
+                0x38, 0x1c, 0xed, 0xeb, 0xc8, 0xc4, 0xbe, 0x0b,
             ],
         );
         env.crypto().ed25519_verify(&pubkey, &msg2, &sig2);
@@ -3502,7 +3859,9 @@ mod test {
     fn timelock_tightening_asset_config_is_immediate() {
         let (_env, client, admin, _publisher, _risk, asset) = setup_with_admin(100, 200, 3600);
         client.configure_asset(&admin, &asset, &50, &100, &172_800, &50, &1800);
-        let cfg = client.asset_config(&asset).expect("asset config must exist");
+        let cfg = client
+            .asset_config(&asset)
+            .expect("asset config must exist");
         assert_eq!(cfg.band_bps, 50);
         assert_eq!(cfg.daily_move_band_bps, 100);
         assert_eq!(cfg.window_seconds, 172_800);
@@ -3541,7 +3900,10 @@ mod test {
                 &base.max_staleness_s,
             );
         }));
-        assert!(res.is_err(), "widening daily_move_band_bps directly must fail");
+        assert!(
+            res.is_err(),
+            "widening daily_move_band_bps directly must fail"
+        );
 
         // 3. Shorter window_seconds
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3569,7 +3931,10 @@ mod test {
                 &base.max_staleness_s,
             );
         }));
-        assert!(res.is_err(), "widening window_move_band_bps directly must fail");
+        assert!(
+            res.is_err(),
+            "widening window_move_band_bps directly must fail"
+        );
 
         // 5. Longer max_staleness_s
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3583,7 +3948,10 @@ mod test {
                 &(base.max_staleness_s + 1),
             );
         }));
-        assert!(res.is_err(), "increasing max_staleness_s directly must fail");
+        assert!(
+            res.is_err(),
+            "increasing max_staleness_s directly must fail"
+        );
     }
 
     #[test]
@@ -3597,8 +3965,14 @@ mod test {
         let id2 = client.queue_config(&admin, &ConfigChange::DailyMoveBandBps(asset.clone(), 300));
         let id3 = client.queue_config(&admin, &ConfigChange::WindowSeconds(asset.clone(), 1800));
         let id4 = client.queue_config(&admin, &ConfigChange::WindowMoveBandBps(asset.clone(), 250));
-        let id5 = client.queue_config(&admin, &ConfigChange::MaxStalenessSeconds(asset.clone(), 7200));
-        let id6 = client.queue_config(&admin, &ConfigChange::Asset(asset.clone(), 200, 400, 900, 350, 10_000));
+        let id5 = client.queue_config(
+            &admin,
+            &ConfigChange::MaxStalenessSeconds(asset.clone(), 7200),
+        );
+        let id6 = client.queue_config(
+            &admin,
+            &ConfigChange::Asset(asset.clone(), 200, 400, 900, 350, 10_000),
+        );
 
         for id in [id1, id2, id3, id4, id5, id6] {
             let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3617,13 +3991,19 @@ mod test {
         assert!(client.pending_config(&id1).is_none());
 
         client.execute_config(&id2);
-        assert_eq!(client.asset_config(&asset).unwrap().daily_move_band_bps, 300);
+        assert_eq!(
+            client.asset_config(&asset).unwrap().daily_move_band_bps,
+            300
+        );
 
         client.execute_config(&id3);
         assert_eq!(client.asset_config(&asset).unwrap().window_seconds, 1800);
 
         client.execute_config(&id4);
-        assert_eq!(client.asset_config(&asset).unwrap().window_move_band_bps, 250);
+        assert_eq!(
+            client.asset_config(&asset).unwrap().window_move_band_bps,
+            250
+        );
 
         client.execute_config(&id5);
         assert_eq!(client.asset_config(&asset).unwrap().max_staleness_s, 7200);
@@ -3652,7 +4032,10 @@ mod test {
         assert!(res.is_err(), "direct rotation of issuer key must fail");
 
         let t0 = env.ledger().timestamp();
-        let id = client.queue_config(&admin, &ConfigChange::IssuerPubKey(asset.clone(), pubkey2.clone()));
+        let id = client.queue_config(
+            &admin,
+            &ConfigChange::IssuerPubKey(asset.clone(), pubkey2.clone()),
+        );
 
         let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.execute_config(&id);
@@ -3678,10 +4061,16 @@ mod test {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.configure_signature_requirement(&admin, &asset, &false);
         }));
-        assert!(res.is_err(), "disabling signature requirement directly must fail");
+        assert!(
+            res.is_err(),
+            "disabling signature requirement directly must fail"
+        );
 
         let t0 = env.ledger().timestamp();
-        let id = client.queue_config(&admin, &ConfigChange::RequireNavSignature(asset.clone(), false));
+        let id = client.queue_config(
+            &admin,
+            &ConfigChange::RequireNavSignature(asset.clone(), false),
+        );
 
         let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.execute_config(&id);
@@ -3773,7 +4162,10 @@ mod test {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.queue_upgrade(&stranger, &dummy_wasm);
         }));
-        assert!(result.is_err(), "only the stored admin may queue an upgrade");
+        assert!(
+            result.is_err(),
+            "only the stored admin may queue an upgrade"
+        );
 
         env.mock_all_auths();
         let id = client.queue_upgrade(&admin, &dummy_wasm);
@@ -3790,7 +4182,10 @@ mod test {
         let cancel_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.cancel_upgrade(&stranger, &id);
         }));
-        assert!(cancel_res.is_err(), "only the stored admin may cancel an upgrade");
+        assert!(
+            cancel_res.is_err(),
+            "only the stored admin may cancel an upgrade"
+        );
 
         env.mock_all_auths();
         client.cancel_upgrade(&admin, &id);
@@ -3834,7 +4229,8 @@ mod test {
         );
 
         // Advance 48 hours
-        env.ledger().set_timestamp(env.ledger().timestamp() + 48 * 3600);
+        env.ledger()
+            .set_timestamp(env.ledger().timestamp() + 48 * 3600);
         client.execute_upgrade(&id);
 
         env.as_contract(&client.address, || {
@@ -4019,9 +4415,13 @@ mod test {
         let mean = values.iter().sum::<i128>() / 5;
         assert_ne!(mean, values[2]);
 
-        publish_numbered_sources(&env, &client, &publisher, &asset, &[
-            values[3], values[0], values[4], values[2], values[1],
-        ]);
+        publish_numbered_sources(
+            &env,
+            &client,
+            &publisher,
+            &asset,
+            &[values[3], values[0], values[4], values[2], values[1]],
+        );
 
         let price = client.guarded_price(&asset);
         assert_eq!(price.status, PriceStatus::Ok);
@@ -4261,7 +4661,10 @@ mod test {
         let res_9 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.publish_source(&publisher, &asset, &name_9, &SCALE, &now);
         }));
-        assert!(res_9.is_err(), "publishing 9th source must panic before removal");
+        assert!(
+            res_9.is_err(),
+            "publishing 9th source must panic before removal"
+        );
 
         // Admin removes feed_7.
         let name_7 = Symbol::new(&env, "feed_7");
@@ -4334,8 +4737,7 @@ mod test {
         expected = "price-guard: no issuer public key configured for asset (call configure_issuer_key)"
     )]
     fn publish_nav_with_signature_required_and_no_issuer_key_panics() {
-        let (env, client, _admin, publisher, _risk, asset) =
-            setup_fresh_deployment(50, 100, 3_600);
+        let (env, client, _admin, publisher, _risk, asset) = setup_fresh_deployment(50, 100, 3_600);
         // Fresh deployment: the requirement defaults to on and `configure_issuer_key` was never
         // called for `asset`.
         assert!(client.require_nav_signature(&asset));
@@ -4346,8 +4748,7 @@ mod test {
 
     #[test]
     fn publish_nav_with_signature_requirement_off_succeeds_without_an_issuer_key() {
-        let (env, client, admin, publisher, _risk, asset) =
-            setup_fresh_deployment(50, 100, 3_600);
+        let (env, client, admin, publisher, _risk, asset) = setup_fresh_deployment(50, 100, 3_600);
         client.configure_signature_requirement(&admin, &asset, &false);
 
         // Same call as the test above (no issuer key, zero signature), now accepted.
@@ -4378,7 +4779,13 @@ mod test {
         let (env, client, _admin, publisher, _risk, _asset) =
             setup_fresh_deployment(50, 100, 3_600);
         let now = env.ledger().timestamp();
-        client.publish_source(&publisher, &Address::generate(&env), &feed(&env), &SCALE, &now);
+        client.publish_source(
+            &publisher,
+            &Address::generate(&env),
+            &feed(&env),
+            &SCALE,
+            &now,
+        );
     }
 
     // --- decimal_ascii encoders vs std formatting (issue #121) ---------------------------------
@@ -4525,7 +4932,12 @@ mod test {
 
         // Asset B registers an issuer key and keeps the default require_nav_signature == true
         let (pubkey_b, signing_key_b) = test_issuer_keypair(&env);
-        client.configure_issuer_key(&admin, &asset_b, &Bytes::from_slice(&env, b"ASSETB"), &pubkey_b);
+        client.configure_issuer_key(
+            &admin,
+            &asset_b,
+            &Bytes::from_slice(&env, b"ASSETB"),
+            &pubkey_b,
+        );
 
         // Asset A has signature requirement disabled
         client.configure_signature_requirement(&admin, &asset_a, &false);
@@ -4555,7 +4967,9 @@ mod test {
     /// Once a signed reading has been accepted under the default `true`, switching it off is a
     /// loosening like any other and has to be queued.
     #[test]
-    #[should_panic(expected = "price-guard: disabling signature requirement must be queued via queue_config")]
+    #[should_panic(
+        expected = "price-guard: disabling signature requirement must be queued via queue_config"
+    )]
     fn disabling_an_unset_requirement_after_a_reading_was_published_must_be_queued() {
         let (env, client, admin, publisher, _risk, asset) = setup_fresh_deployment(50, 100, 3600);
         let code = asset_code(&env);
@@ -4583,7 +4997,10 @@ mod test {
         let sig = sign_nav(&env, &client.address, &signing_key, &code, t0, SCALE);
         client.publish_nav(&publisher, &asset_a, &SCALE, &t0, &sig);
 
-        let id = client.queue_config(&admin, &ConfigChange::RequireNavSignature(asset_a.clone(), false));
+        let id = client.queue_config(
+            &admin,
+            &ConfigChange::RequireNavSignature(asset_a.clone(), false),
+        );
         assert_eq!(client.require_nav_signature(&asset_a), true);
 
         env.ledger().with_mut(|l| {
@@ -4682,7 +5099,9 @@ mod test {
     /// threshold, and checks that it did.
     fn age_past_extension_threshold(env: &Env, contract: &Address, key: &DataKey) {
         env.ledger().with_mut(|l| l.sequence_number += 505_000);
-        assert!(ttl_of(env, contract, key) < ballast_common::ttl::PERSISTENT_LIFETIME_THRESHOLD_LEDGERS);
+        assert!(
+            ttl_of(env, contract, key) < ballast_common::ttl::PERSISTENT_LIFETIME_THRESHOLD_LEDGERS
+        );
     }
 
     #[test]
@@ -4724,7 +5143,10 @@ mod test {
 
         env.as_contract(&client.address, || {
             let instance = env.storage().instance().all();
-            for key in read_by_guarded_price.iter().chain(read_by_publish_nav.iter()) {
+            for key in read_by_guarded_price
+                .iter()
+                .chain(read_by_publish_nav.iter())
+            {
                 assert!(env.storage().persistent().has(key));
                 assert!(!instance.contains_key(key.into_val(&env)));
                 assert_eq!(
@@ -4839,7 +5261,10 @@ mod test {
             }])
             .try_configure_source(&stranger, &asset, &custom_feed, &true);
 
-        assert!(res.is_err(), "non-admin must not be allowed to configure sources");
+        assert!(
+            res.is_err(),
+            "non-admin must not be allowed to configure sources"
+        );
     }
 
     #[test]
@@ -4977,14 +5402,18 @@ mod test {
     }
 
     #[test]
-    #[should_panic(expected = "price-guard: widening a source staleness window requires queue_config")]
+    #[should_panic(
+        expected = "price-guard: widening a source staleness window requires queue_config"
+    )]
     fn per_source_staleness_widening_past_the_asset_default_is_refused() {
         let (env, client, admin, _publisher, _risk, asset) = setup_with_admin(50, 100, 3600);
         client.configure_source_staleness(&admin, &asset, &feed(&env), &3_601);
     }
 
     #[test]
-    #[should_panic(expected = "price-guard: widening a source staleness window requires queue_config")]
+    #[should_panic(
+        expected = "price-guard: widening a source staleness window requires queue_config"
+    )]
     fn per_source_staleness_widening_a_tightened_override_is_refused() {
         // Once tightened to 600s, going back up to 1,800s (still under the asset default) is a
         // widening relative to what the source has now, so it is timelocked too.
@@ -4995,7 +5424,9 @@ mod test {
     }
 
     #[test]
-    #[should_panic(expected = "price-guard: clearing a source staleness window requires queue_config")]
+    #[should_panic(
+        expected = "price-guard: clearing a source staleness window requires queue_config"
+    )]
     fn per_source_staleness_direct_clear_is_refused() {
         let (env, client, admin, _publisher, _risk, asset) = setup_with_admin(50, 100, 3600);
         let feed_name = feed(&env);
@@ -5063,7 +5494,10 @@ mod test {
                 },
             }])
             .try_configure_source_staleness(&stranger, &asset, &feed_name, &600);
-        assert!(res.is_err(), "non-admin must not configure source staleness");
+        assert!(
+            res.is_err(),
+            "non-admin must not configure source staleness"
+        );
     }
 
     #[test]
@@ -5073,6 +5507,43 @@ mod test {
         client.configure_source_staleness(&admin, &asset, &feed_name, &600);
         client.remove_source(&admin, &asset, &feed_name);
         assert_eq!(client.source_staleness(&asset, &feed_name), None);
+    }
+
+    #[test]
+    fn nav_record_exposes_last_published_nav_and_re_verifies_signature() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let (env, client, admin, publisher, _risk, asset) = setup_with_admin(50, 100, 3600);
+        assert_eq!(client.nav_record(&asset), None);
+
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let pubkey = BytesN::from_array(&env, &signing_key.verifying_key().to_bytes());
+        let code = asset_code(&env);
+        client.configure_issuer_key(&admin, &asset, &code, &pubkey);
+        client.configure_signature_requirement(&admin, &asset, &true);
+
+        let ts = env.ledger().timestamp();
+        let value = SCALE;
+        let msg = build_nav_message(&env, &client.address, &code, ts, value);
+        let mut msg_bytes = [0u8; 256];
+        let msg_len = msg.len() as usize;
+        msg.copy_into_slice(&mut msg_bytes[..msg_len]);
+        let sig_bytes = signing_key.sign(&msg_bytes[..msg_len]).to_bytes();
+        let sig = BytesN::from_array(&env, &sig_bytes);
+
+        client.publish_nav(&publisher, &asset, &value, &ts, &sig);
+
+        let record = client
+            .nav_record(&asset)
+            .expect("nav_record must return Some after publish_nav");
+        assert_eq!(record.value, value);
+        assert_eq!(record.ts, ts);
+        assert_eq!(record.sig, sig);
+
+        // Independently re-verify the stored signature against the issuer pubkey.
+        let recomputed = build_nav_message(&env, &client.address, &code, record.ts, record.value);
+        env.crypto()
+            .ed25519_verify(&pubkey, &recomputed, &record.sig);
     }
 
     mod invariants;

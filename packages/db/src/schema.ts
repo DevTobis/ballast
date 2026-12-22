@@ -465,6 +465,7 @@ export const partyApiKey = pgTable(
     keyId: text("key_id").notNull(),
     secretCiphertext: text("secret_ciphertext").notNull(),
     label: text("label"),
+    scope: text("scope").notNull().default("trade"),
     status: text("status").notNull().default("active"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
