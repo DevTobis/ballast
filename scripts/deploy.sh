@@ -13,6 +13,7 @@
 # can pick the matching one back up.
 #
 # Prerequisites:
+#   - the tools `scripts/doctor.sh --for deploy` checks for (this script runs it first)
 #   - For `local`: `stellar container start local` running (see README.md's "Local end-to-end
 #     run" section). For `testnet`: no local network needed, just the `stellar` CLI with network
 #     access - see scripts/README.md's "Testnet end-to-end run" section.
@@ -43,6 +44,9 @@ NETWORK=${1:-local}
 OUT_FILE=".env.${NETWORK}-deploy"
 
 log() { echo ">>> $*"; }
+
+log "Checking required tools"
+"$BASH" scripts/doctor.sh --for deploy
 
 # Testnet RPC calls in this sandbox have shown intermittent transient TLS failures
 # ("BadRecordMac") unrelated to the contract logic itself - retry each `stellar` network call a

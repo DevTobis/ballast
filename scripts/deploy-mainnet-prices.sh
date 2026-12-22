@@ -13,6 +13,7 @@
 #   CONFIRM_MAINNET=deploy-prices scripts/deploy-mainnet-prices.sh
 #
 # Prerequisites (this script refuses to create keys on mainnet):
+#   - the tools `scripts/doctor.sh --for mainnet` checks for (this script runs it first)
 #   - `stellar` CLI identities already exist and are FUNDED with real XLM:
 #       mainnet_admin, mainnet_pauser, mainnet_keeper, mainnet_price_publisher, mainnet_risk
 #     Use hardware/KMS-backed or multisig accounts for admin and pauser. The price publisher key
@@ -119,6 +120,10 @@ if [[ "$DRY_RUN" == false && "${RESUME_PARTIAL:-}" == "1" && ! -e "$PARTIAL_FILE
   echo "!!! RESUME_PARTIAL=1 but $PARTIAL_FILE does not exist - nothing to resume." >&2
   exit 1
 fi
+
+# After the argument and confirmation checks, so --help and a refusal need no tools installed.
+log "Checking required tools"
+"$BASH" scripts/doctor.sh --for mainnet
 
 # Progress record for an interrupted run (see the header). No-ops in --dry-run.
 partial_get() { [[ -e "$PARTIAL_FILE" ]] && grep -m1 "^$1=" "$PARTIAL_FILE" | cut -d= -f2- || true; }

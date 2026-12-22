@@ -47,6 +47,7 @@ If you are developing or verifying on-chain behavior end-to-end against a live n
 git clone https://github.com/DevTobis/ballast.git
 cd ballast
 pnpm install
+scripts/doctor.sh              # checks every required tool and version, with install hints
 scripts/deploy.sh testnet      # builds/deploys contracts, generates & funds your own role keys (~2-3 min)
 scripts/dev-setup.sh testnet   # starts Postgres container, generates .env, runs migrations & seeds
 pnpm dev                       # starts all services + console at http://localhost:5173
@@ -75,7 +76,11 @@ Depending on the scope of your changes, ensure the following tools and minimum v
 | **curl** | Standard | Scripts & network checks | Used for Horizon balance queries and network health checks |
 | **OpenSSL** | Standard | Security & scripts | Used for random token and key generation |
 
-If `scripts/doctor.sh` is present in the repository, you can run it to verify your local toolchain setup.
+Run `scripts/doctor.sh` to check all of them at once. It prints what it found next to what is required,
+gives an install hint for anything missing or too old, and exits non-zero if a check fails. For
+logic-only work (Path A) you do not need every tool, so some rows may fail harmlessly.
+`scripts/doctor.sh --for deploy|dev|mainnet` checks only what `deploy.sh`, `dev-setup.sh` or
+`deploy-mainnet-prices.sh` needs; each of those runs its own subset before doing anything else.
 
 ---
 
@@ -89,7 +94,7 @@ This is a pnpm + Turborepo monorepo:
 | `services/` | TypeScript backend services (`api`, `keeper`, `price-guard`, `issuer-gateway`, `indexer`, `ledger`, `margin-monitor`, `payout-hop`) |
 | `packages/` | Shared TypeScript packages (`db`, `domain-types`, `network-config`, `contract-clients`, `observability`, `operator-signing`) |
 | `apps/console/` | Borrower/lender web console (React) |
-| `scripts/` | Deploy (`deploy.sh`, `redeploy-price-guard.sh`, `deploy-mainnet-prices.sh`), local setup (`dev-setup.sh`), the e2e drills (`e2e-smoke.sh`, `e2e-services.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh`), and the no-mock CI gate (`check-no-mocks.sh`). See `scripts/README.md` |
+| `scripts/` | Deploy (`deploy.sh`, `redeploy-price-guard.sh`, `deploy-mainnet-prices.sh`), the toolchain check (`doctor.sh`), local setup (`dev-setup.sh`), the e2e drills (`e2e-smoke.sh`, `e2e-services.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh`), and the no-mock CI gate (`check-no-mocks.sh`). See `scripts/README.md` |
 | `deploy/` | Single-host production compose file and Caddyfile. See `deploy/README.md` |
 
 How the pieces fit together is in [`ARCHITECTURE.md`](ARCHITECTURE.md). Every service and package has

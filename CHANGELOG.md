@@ -8,6 +8,8 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ### Added
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
+- `scripts/doctor.sh [--for deploy|dev|mainnet]` checks required tools and versions; `deploy.sh`,
+  `dev-setup.sh` and `deploy-mainnet-prices.sh` run it first (#750).
 
 ### Changed
 - **Breaking (`pledge-vault` ABI, #180):** `PledgeVault::configure_asset` now takes only
