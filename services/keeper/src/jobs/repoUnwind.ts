@@ -17,7 +17,7 @@ import { schema, type Database } from "@ballast/db";
 import type { RepoDvpClient } from "@ballast/contract-clients";
 import type { KmsSigner } from "@ballast/operator-signing";
 import { signAndSubmit, type NetworkSubmissionConfig } from "./submit.js";
-import { emptyResult, type JobResult } from "./types.js";
+import { emptyResult, recordRowError, type JobResult } from "./types.js";
 
 export async function runRepoUnwindJob(
   db: Database,
@@ -64,7 +64,11 @@ export async function runRepoUnwindJob(
       }
 
       const unsignedXdr = await repoDvpClient.unwind(signer.publicKey(), contractId);
-      const hash = await signAndSubmit(signer, unsignedXdr, network);
+      const hash = await signAndSubmit(signer, unsignedXdr, network, {
+        job: "repo-unwind",
+        line: trade.id,
+        call: "unwind",
+      });
 
       await db
         .update(schema.repoTrade)
@@ -73,7 +77,7 @@ export async function runRepoUnwindJob(
 
       result.processed++;
     } catch (err) {
-      result.errors.push({ id: trade.id, message: err instanceof Error ? err.message : String(err) });
+      recordRowError(result, trade.id, err);
     }
   }
 

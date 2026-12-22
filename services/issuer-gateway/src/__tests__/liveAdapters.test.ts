@@ -104,6 +104,30 @@ describe("live issuer adapters: bespoke back-office REST calls", () => {
   });
 });
 
+describe.each([
+  ["SpikoAdapter", SpikoAdapter],
+  ["EtherfuseAdapter", EtherfuseAdapter],
+  ["FranklinAdapter", FranklinAdapter],
+] as const)("%s with a trailing-slash base URL", (_name, Adapter) => {
+  it("requests /v1/authorizations with a single slash", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { approved: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new Adapter("https://a.example/", "k").requestAuthorization("EUTBL", "GHOLDER");
+
+    expect(fetchMock.mock.calls[0][0]).toBe("https://a.example/v1/authorizations");
+  });
+
+  it("defaults the SEP-8 approval server to {baseUrl}/sep8 with a single slash", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { status: "success", tx: "AAAA" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new Adapter("https://a.example//", "k").requestSep8Approval("EUTBL", "AAAA");
+
+    expect(fetchMock.mock.calls[0][0]).toBe("https://a.example/sep8");
+  });
+});
+
 describe("live issuer adapters: SEP-8 approval-server protocol mapping", () => {
   it("POSTs { tx } to the approval server URL", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { status: "success", tx: "AAAA" }));

@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { Account, Keypair, MemoID, MemoText, Networks, type Transaction } from "@stellar/stellar-sdk";
+import { Account, Keypair, MemoID, MemoText, Networks, xdr, type Transaction } from "@stellar/stellar-sdk";
 import { Param, SQL } from "drizzle-orm";
 import { schema } from "@ballast/db";
 import type { Alerter } from "@ballast/observability";
 import {
   DuplicatePayoutError,
   PayoutRefusedError,
+  describeTransactionResult,
   forwardPayout,
   loadPayoutPolicy,
   type ForwardPayoutArgs,
@@ -29,7 +30,10 @@ const QUOTE_ID = "9d1f8f2a-1234-4a3b-9c00-abcdefabcdef";
 
 const policy: PayoutPolicy = { allowedDestinations: new Set([ANCHOR]), usdcIssuer: USDC_ISSUER, maxAmount: 10_000n * UNIT };
 
-function fakeSigner(status = "PENDING"): PayoutSigner & { submittedTx: Transaction | null; calls: number } {
+function fakeSigner(
+  status = "PENDING",
+  errorResultXdr?: string,
+): PayoutSigner & { submittedTx: Transaction | null; calls: number } {
   const signer = {
     submittedTx: null as Transaction | null,
     calls: 0,
@@ -39,7 +43,7 @@ function fakeSigner(status = "PENDING"): PayoutSigner & { submittedTx: Transacti
     signAndSubmit: async (tx: Transaction) => {
       signer.calls++;
       signer.submittedTx = tx;
-      return { hash: "fakehash123", status };
+      return { hash: "fakehash123", status, errorResultXdr };
     },
   };
   return signer;
@@ -234,8 +238,44 @@ describe("forwardPayout", () => {
 
   it("treats a network ERROR status as a failed payout, not a sent one", async () => {
     const { db, claim } = fakeDb();
-    await expect(forwardPayout(db, fakeSigner("ERROR"), verified, base(), policy, fakeAlerter())).rejects.toThrow(/submission failed/);
+    await expect(forwardPayout(db, fakeSigner("ERROR"), verified, base(), policy, fakeAlerter())).rejects.toThrow(
+      "payout-hop: anchor hop transaction submission failed (hash=fakehash123, status=ERROR)",
+    );
     expect(claim("contracttxhash")?.status).toBe("failed");
+  });
+
+  it("puts the decoded result code of a rejected submission in the error", async () => {
+    const { db, claim } = fakeDb();
+    const signer = fakeSigner("ERROR", errorResult(xdr.TransactionResultResult.txBadSeq()));
+    await expect(forwardPayout(db, signer, verified, base(), policy, fakeAlerter())).rejects.toThrow(
+      "payout-hop: anchor hop transaction submission failed (hash=fakehash123, status=ERROR, result=tx_bad_seq)",
+    );
+    expect(claim("contracttxhash")?.status).toBe("failed");
+  });
+});
+
+/** A `TransactionResult` as the RPC's `sendTransaction` returns it in `errorResult`, base64. */
+function errorResult(result: xdr.TransactionResultResult): string {
+  return new xdr.TransactionResult({ feeCharged: 100n, result, ext: xdr.TransactionResultExt.v0() }).toXdr("base64");
+}
+
+describe("describeTransactionResult", () => {
+  it("names a transaction-level failure", () => {
+    expect(describeTransactionResult(errorResult(xdr.TransactionResultResult.txBadSeq()))).toBe("tx_bad_seq");
+    expect(describeTransactionResult(errorResult(xdr.TransactionResultResult.txInsufficientBalance()))).toBe(
+      "tx_insufficient_balance",
+    );
+  });
+
+  it("names the failing operation when the transaction failed on one", () => {
+    const noTrust = xdr.OperationResult.opInner(xdr.OperationResultTr.payment(xdr.PaymentResult.paymentNoTrust()));
+    expect(describeTransactionResult(errorResult(xdr.TransactionResultResult.txFailed([noTrust])))).toBe(
+      "tx_failed (op_no_trust)",
+    );
+  });
+
+  it("keeps an XDR it cannot decode instead of throwing", () => {
+    expect(describeTransactionResult("not-xdr")).toBe("undecodable not-xdr");
   });
 });
 
@@ -464,5 +504,18 @@ describe("loadPayoutPolicy", () => {
     expect(() => loadPayoutPolicy({})).toThrow(/USDC_ISSUER/);
     expect(() => loadPayoutPolicy({ PAYOUT_HOP_USDC_ISSUER: USDC_ISSUER })).toThrow(/ALLOWED_DESTINATIONS/);
     expect(() => loadPayoutPolicy({ ...env, PAYOUT_HOP_ALLOWED_DESTINATIONS: "GNOTANADDRESS" })).toThrow(/not a G-address/);
+  });
+
+  it("refuses a cap that is not a positive whole number of USDC, naming the variable", () => {
+    for (const bad of ["250.5", "-5", "0", "", "   ", "0x10", "1e3", "+7", "abc"]) {
+      expect(() => loadPayoutPolicy({ ...env, PAYOUT_HOP_MAX_AMOUNT: bad }), JSON.stringify(bad)).toThrow(
+        /PAYOUT_HOP_MAX_AMOUNT must be a positive whole number of USDC/,
+      );
+    }
+  });
+
+  it("trims the cap and keeps the default when it is unset", () => {
+    expect(loadPayoutPolicy({ ...env, PAYOUT_HOP_MAX_AMOUNT: " 250 " }).maxAmount).toBe(250n * UNIT);
+    expect(loadPayoutPolicy({ ...env, PAYOUT_HOP_MAX_AMOUNT: undefined }).maxAmount).toBe(5_000n * UNIT);
   });
 });
