@@ -263,6 +263,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: release amount must be positive` | `release_excess` | `units` is zero or negative. | Yes |
 | `repo-dvp: only the cash borrower can release excess` | `release_excess` | The caller is not the trade's borrower. | Yes: sign as the borrower |
 | `repo-dvp: cannot release with an open margin call` | `release_excess` | A margin call is open. | Yes: cure it first (a `top_up`, or a `call_margin` once the price has recovered) |
+| `repo-dvp: open margin call has no cure deadline` | `call_margin` | An open call with no deadline while its event is being built. The same call sets one when it opens a margin call, so the contract's own flow cannot get here. | No |
 | `repo-dvp: cannot release all collateral` | `release_excess` | `units` is not below the pledged units. | Yes: release less |
 | `repo-dvp: price is not usable` | `release_excess` | PriceGuard reports the price as `Degraded` or `Halted`. | Wait |
 | `repo-dvp: post-release LTV exceeds warning threshold` | `release_excess` | After the release the position would sit at or above `warning_bps`. | Yes: release less |
