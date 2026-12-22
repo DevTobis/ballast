@@ -17,6 +17,11 @@ All `POST`, under `/internal/issuers/:code/` where `:code` is `spiko`, `etherfus
 | `lien-release` | `assetCode`, `lienRef` | `issuer.lien_release` |
 | `redeem` | `assetCode`, `units`, `destination` | `issuer.redeem` |
 
+Every route takes a JSON object as its body. A request with no body, a `null` body, an array or a bare
+value is answered `400 { "error": "request body must be a JSON object" }` before any issuer is called
+and without an audit row. The token check comes first, so a caller without the token gets `401`
+whatever it sent. The fields inside the object are not validated here yet.
+
 ### Idempotency keys (lien-freeze, redeem)
 
 A lien or a redemption is a lasting obligation at the issuer, so a caller that times out and retries

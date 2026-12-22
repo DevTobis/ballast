@@ -1,4 +1,3 @@
-import "./bigint-json.js";
 import { createLogger } from "@ballast/observability";
 import { loadApiConfig } from "./config.js";
 import { buildServer } from "./server.js";
@@ -8,6 +7,7 @@ import { getDb } from "./db.js";
 import { sweepPendingIntents } from "./intents.js";
 import { deliverDue, fanOutRecentEvents } from "./webhooks/outbox.js";
 import { isValidSecretKey } from "./webhooks/secretBox.js";
+import { webhookAllowedPorts } from "./webhooks/ssrf.js";
 import { purgeExpiredNonces } from "./apiKeys.js";
 
 const logger = createLogger("api");
@@ -15,7 +15,7 @@ const config = loadApiConfig();
 const db = getDb();
 const contracts = getContractClients();
 const chain = getChainGateway();
-const app = buildServer({ config, db, contracts, chain });
+const app = buildServer({ config, db, contracts, chain, logger });
 
 const SWEEP_INTERVAL_MS = Number(process.env.API_INTENT_SWEEP_MS ?? 15_000);
 let sweeping = false;
@@ -40,6 +40,8 @@ setInterval(() => {
 
 const WEBHOOK_INTERVAL_MS = Number(process.env.API_WEBHOOK_INTERVAL_MS ?? 10_000);
 if (isValidSecretKey(config.webhookSecretKey)) {
+  // Read once, so a bad WEBHOOK_ALLOWED_PORTS stops the API at start instead of failing every pass.
+  const webhookPorts = webhookAllowedPorts();
   let delivering = false;
   setInterval(async () => {
     if (delivering) return;
@@ -49,6 +51,7 @@ if (isValidSecretKey(config.webhookSecretKey)) {
       const tally = await deliverDue(db, {
         secretKey: config.webhookSecretKey,
         allowHttp: process.env.NODE_ENV !== "production",
+        allowedPorts: webhookPorts,
         log: (message, fields) => logger.warn(fields, message),
       });
       if (enqueued + tally.delivered + tally.retried + tally.dead > 0) {
