@@ -40,6 +40,41 @@ To support real-time monitoring (PRD §11 alerts for `Degraded` and `Halted` sta
   5. Emits `halt_cleared(asset)` with `new_last_good`.
   6. `confirm_halt_cleared` only clears the latch; the next publish re-evaluates and emits `status_changed(asset)` with `(from: Halted, to: Ok, ...)`.
 
+## SEP-40 interface (#795)
+
+PriceGuard answers the Oracle Consumer Interface, [SEP-40](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0040.md), **version 0.1.0** (Draft, last updated 2023-05-13; the version is `SEP40_VERSION` in the contract). Other protocols such as Blend and Templar can read a guarded price without knowing about Ballast's `GuardedPrice` type. Ballast's own contracts keep calling `guarded_price`, which carries the status.
+
+The two types are the SEP's: `Asset` is `Stellar(Address)` or `Other(Symbol)`, and `PriceData` is `{ price: i128, timestamp: u64 }`.
+
+| Function | Returns |
+|---|---|
+| `base()` | `Asset::Other("USD")`: every price is USD per unit. |
+| `assets()` | Every configured asset as `Asset::Stellar`, in the order it was first configured. An asset configured before this list existed shows up once `configure_asset` is called for it again with the same values. |
+| `decimals()` | `7`, so a price is `price / 10^7` (the same scale as `PRICE_SCALE`). |
+| `resolution()` | `60` seconds, the publisher's default cycle. Like `decimals()`, it never changes once deployed. |
+| `lastprice(asset)` | `Some(PriceData)` only when the guard's status is **`Ok`**. `None` for `Degraded` and for `Halted`, even though a last good value exists (read `guarded_price` for that), and `None` for an asset that is not configured or is an `Asset::Other`. It does not revert for any of them. |
+| `price(asset, timestamp)` | The same reading when `timestamp` falls in the tick `lastprice` reports, `None` for any other tick. The guard keeps no price history. |
+| `prices(asset, records)` | A list holding the one current reading when `records` is at least 1 (so shorter than `records` when it is more than 1), `None` when `records` is 0 or `lastprice` would be `None`. |
+
+`PriceData.timestamp` is the ledger time the sources were evaluated at, trimmed to the start of its 60-second tick (`floor(now / 60) * 60`), as the SEP describes. It can be up to `resolution()` seconds behind the ledger. `Ok` already means every source it used was fresh, within the asset's `max_staleness_s`, so a consumer's own age check passes whenever a price comes back.
+
+`lastprice` used to be an alias of `guarded_price` with the same `GuardedPrice` return and an `Address` argument. That is gone: its signature is now the SEP's. Nothing in this repository called it (`guarded_price` is the function the TypeScript client, the scripts and the other contracts use).
+## What a publish accepts
+
+`publish_nav` and `publish_source` refuse a reading, and store nothing, when:
+
+- the price is not positive (`price-guard: price must be positive`);
+- the price is above `MAX_PRICE`, 1,000,000,000.0000000 in the 7-decimal fixed point (10^16 stored)
+  (`price-guard: price exceeds the maximum`, #783). The cap is the same for every asset. A larger
+  value is almost always a units mistake, and the band and move checks multiply a difference by
+  10,000, so an unbounded price could overflow them and make every later publish revert until the
+  reading went stale;
+- its timestamp is more than `MAX_FUTURE_SKEW_S` (60 seconds) ahead of the ledger.
+
+If a check's arithmetic ever cannot be represented in `i128` (only possible for a value stored before
+the cap existed), the result is the safe one: sources outside the band give `Degraded`, a move outside
+the daily or window band gives `Halted`. It does not revert.
+
 ## Read-only getters
 
 None of these require auth and none change guard state.
@@ -50,7 +85,7 @@ None of these require auth and none change guard state.
 | `issuer_pubkey(asset)` | `Option<BytesN<32>>` | Ed25519 key `publish_nav` verifies against. |
 | `require_nav_signature(asset)` | `bool` | Per-asset signature requirement flag (#95). Defaults to `true` when never configured for asset. |
 | `last_good(asset)` | `Option<i128>` | Last value that reached `Ok`; `None` if it never has. |
-| `halt_info(asset)` | `Option<HaltInfo>` | `None` unless the asset is halted. While halted, `last_good` is the baseline being held and `pending` is the value `confirm_halt_cleared` would promote. |
+| `halt_info(asset)` | `Option<HaltInfo>` | `None` unless the asset is halted. While halted, `last_good` is the baseline being held and `pending` is the value `confirm_halt_cleared` would promote: the median that tripped the halt, or a later agreed median if the price has moved back towards `last_good`. |
 
 Operators can read `halt_info` before calling `confirm_halt_cleared` to see both values.
 
@@ -73,6 +108,7 @@ All per-asset state is stored in Soroban persistent storage, one entry per key, 
 - `DataKey::LastStatus(Address)`
 - `DataKey::SourceAllowed(Address, Symbol)` (the source allowlist, #84)
 - `DataKey::SourceMaxStaleness(Address, Symbol)` (per-source staleness windows, #86)
+- `DataKey::Assets` (every configured asset, in order, for SEP-40 `assets()`, #795)
 
 Every per-asset entry's TTL is extended (`ttl::extend_persistent`) whenever it is read or written. Queued config changes (`DataKey::PendingConfig(id)`), role changes and upgrades are persistent too. The instance entry holds only the roles, a pending admin transfer and the timelock id counter, so its size does not depend on how many assets are configured (`instance_storage_is_independent_of_asset_count_with_20_assets`).
 

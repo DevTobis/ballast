@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
 import { schema } from "@ballast/db";
+import { createLogger } from "@ballast/observability";
 import type { ApiConfig } from "../config.js";
 import type { ContractClients } from "../contract-clients.js";
 import { buildServer } from "../server.js";
@@ -67,5 +68,30 @@ describe("POST /v1/auth/dev-login", () => {
     // No `party_account` fixture at all -> the lookup finds nothing -> 404, not 401. Reaching the
     // route handler at all (rather than being blocked by the auth hook) is what this test proves.
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe("ENABLE_DEV_LOGIN startup warning", () => {
+  function buildWithSpiedLogger() {
+    const logger = createLogger("api-test");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    buildServer({ config, db: createFakeDb(new Map()), contracts: {} as ContractClients, logger });
+    return warn;
+  }
+
+  it("is logged exactly once when the flag is on", () => {
+    const warn = buildWithSpiedLogger();
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("ENABLE_DEV_LOGIN=true"));
+  });
+
+  it("is not logged when the flag is off", () => {
+    process.env.ENABLE_DEV_LOGIN = "false";
+    try {
+      expect(buildWithSpiedLogger()).not.toHaveBeenCalled();
+    } finally {
+      process.env.ENABLE_DEV_LOGIN = "true";
+    }
   });
 });
