@@ -18,16 +18,25 @@ function requestTimeoutMs(): number {
   return timeoutMs;
 }
 
+/** Same as price-guard's `trimTrailingSlash` (adapters/liveNavShared.ts). Copied, not imported. */
+function trimTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, "");
+}
+
 /**
  * Fails fast (matches `packages/network-config`'s `loadNetworkConfig` convention: a missing
  * required config value throws immediately with a clear message, rather than the adapter silently
  * making requests against an empty base URL or with no auth).
+ *
+ * The returned `baseUrl` has no trailing slash. Adapters append `/v1/...` and `/sep8` to it, and
+ * many gateways answer 404 on a `//v1/...` path.
  */
 export function requireLiveConfig(
   issuerName: string,
-  baseUrl: string,
+  rawBaseUrl: string,
   apiKey: string,
 ): { baseUrl: string; apiKey: string } {
+  const baseUrl = trimTrailingSlash(rawBaseUrl);
   const missing: string[] = [];
   if (!baseUrl) missing.push("baseUrl");
   if (!apiKey) missing.push("apiKey");

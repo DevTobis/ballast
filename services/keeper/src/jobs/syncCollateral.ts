@@ -21,7 +21,7 @@ import { schema, type Database } from "@ballast/db";
 import type { CreditLineClient, PledgeVaultClient } from "@ballast/contract-clients";
 import type { KmsSigner } from "@ballast/operator-signing";
 import { signAndSubmit, type NetworkSubmissionConfig } from "./submit.js";
-import { emptyResult, type JobResult } from "./types.js";
+import { emptyResult, recordRowError, type JobResult } from "./types.js";
 
 export async function runSyncCollateralJob(
   db: Database,
@@ -52,10 +52,14 @@ export async function runSyncCollateralJob(
       }
 
       const unsignedXdr = await creditLineClient.syncCollateral(signer.publicKey(), contractLine, held);
-      await signAndSubmit(signer, unsignedXdr, network);
+      await signAndSubmit(signer, unsignedXdr, network, {
+        job: "sync-collateral",
+        line: line.id,
+        call: "sync_collateral",
+      });
       result.processed++;
     } catch (err) {
-      result.errors.push({ id: line.id, message: err instanceof Error ? err.message : String(err) });
+      recordRowError(result, line.id, err);
     }
   }
 
