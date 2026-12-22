@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { Keypair } from "@stellar/stellar-sdk";
 import { canonicalNavMessage, verifyNavSignature } from "./navSignature.js";
 
 /**
@@ -48,5 +51,21 @@ describe("canonicalNavMessage", () => {
     const [v] = vectors;
     expect(verifyNavSignature(vectors[1].contract, v.assetCode, v.ts, BigInt(v.value), sig, pubkeyBase64)).toBe(false);
     expect(verifyNavSignature(v.contract, "CETES28", v.ts, BigInt(v.value), sig, pubkeyBase64)).toBe(false);
+  });
+
+  it("verifies scripts/sign-nav.mjs output against verifyNavSignature and rejects a 1-stroop change", () => {
+    const kp = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 7));
+    const contract = "CA66MNFKUT2SJDXOCZFTUNW6OGE5T5IVGUNZL53QR5PSMFWB4VJIZ4CC";
+    const serviceDir = fileURLToPath(new URL("..", import.meta.url));
+    const stdout = execFileSync(
+      process.execPath,
+      ["../../scripts/sign-nav.mjs", kp.secret(), contract, "RWA1", "1700000000", "10500000"],
+      { cwd: serviceDir, encoding: "utf8" },
+    );
+    const sig = Buffer.from(stdout.trim(), "hex");
+    const pubkeyBase64 = Buffer.from(kp.rawPublicKey()).toString("base64");
+
+    expect(verifyNavSignature(contract, "RWA1", 1700000000, 10500000n, sig, pubkeyBase64)).toBe(true);
+    expect(verifyNavSignature(contract, "RWA1", 1700000000, 10500001n, sig, pubkeyBase64)).toBe(false);
   });
 });

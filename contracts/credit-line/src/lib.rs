@@ -1702,6 +1702,260 @@ mod test {
         configure_with(&h, 0, 7_000, 8_000, 9_000);
     }
 
+    // --- extreme haircuts and oversized collateral (#815) ----------------------------------
+
+    /// Stores `haircut_bps` for `asset` the way an older build, without
+    /// `risk::validate_haircut_bps` in `configure_asset`, could have left it.
+    fn store_legacy_haircut(h: &Harness, haircut_bps: u32) {
+        h.env.as_contract(&h.credit_line.address, || {
+            let mut config = read_asset_config(&h.env, &h.asset);
+            config.haircut_bps = haircut_bps;
+            h.env
+                .storage()
+                .instance()
+                .set(&DataKey::AssetConfig(h.asset.clone()), &config);
+        });
+    }
+
+    fn reconfigure_haircut(h: &Harness, haircut_bps: u32) {
+        h.credit_line.configure_asset(
+            &h.admin,
+            &h.asset,
+            &h.price_guard.address,
+            &h.token.address,
+            &haircut_bps,
+            &MarginThresholds {
+                warning_bps: 7_000,
+                margin_call_bps: 8_000,
+                liquidation_bps: 9_000,
+            },
+        );
+    }
+
+    #[test]
+    fn a_full_haircut_values_the_collateral_at_zero() {
+        let h = setup(10_000, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
+
+        let view = h.credit_line.ltv(&id);
+        assert_eq!(view.collateral_value, 0);
+        // No debt yet, so nothing is unhealthy; the next test covers a position with debt.
+        assert_eq!(
+            (view.debt, view.ltv_bps, view.state),
+            (0, 0, MarginState::Healthy)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "credit-line: draw would push the line past a healthy LTV")]
+    fn a_full_haircut_refuses_the_smallest_draw() {
+        let h = setup(10_000, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        // A very large pledge makes no difference: it is worth nothing after a 100% haircut.
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(1_000_000 * PRICE_SCALE));
+        h.credit_line
+            .draw(&h.borrower, &id, &1, &Address::generate(&h.env));
+    }
+
+    #[test]
+    fn a_full_haircut_refuses_a_draw_and_books_nothing() {
+        let h = setup(10_000, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
+        let to = Address::generate(&h.env);
+        assert!(h
+            .credit_line
+            .try_draw(&h.borrower, &id, &(10 * PRICE_SCALE), &to)
+            .is_err());
+        assert_eq!(h.credit_line.line(&id).drawn, 0);
+        assert_eq!(h.token.balance(&to), 0);
+    }
+
+    #[test]
+    fn raising_the_haircut_to_full_makes_an_existing_position_maximally_unhealthy() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
+        let to = Address::generate(&h.env);
+        h.credit_line
+            .draw(&h.borrower, &id, &(100 * PRICE_SCALE), &to);
+        assert_eq!(h.credit_line.ltv(&id).state, MarginState::Healthy);
+
+        reconfigure_haircut(&h, 10_000);
+
+        let view = h.credit_line.ltv(&id);
+        assert_eq!(view.collateral_value, 0);
+        assert_eq!(view.debt, 100 * PRICE_SCALE);
+        assert_eq!(view.ltv_bps, u32::MAX);
+        assert_eq!(view.state, MarginState::Liquidation);
+        // The line cannot take any more debt.
+        assert!(h.credit_line.try_draw(&h.borrower, &id, &1, &to).is_err());
+    }
+
+    #[test]
+    fn a_haircut_above_one_hundred_percent_is_refused_and_leaves_the_old_config_in_place() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        for bad in [10_001, 20_000, u32::MAX] {
+            assert!(h
+                .credit_line
+                .try_configure_asset(
+                    &h.admin,
+                    &h.asset,
+                    &h.price_guard.address,
+                    &h.token.address,
+                    &bad,
+                    &MarginThresholds {
+                        warning_bps: 7_000,
+                        margin_call_bps: 8_000,
+                        liquidation_bps: 9_000,
+                    },
+                )
+                .is_err());
+        }
+        h.env.as_contract(&h.credit_line.address, || {
+            assert_eq!(read_asset_config(&h.env, &h.asset).haircut_bps, 500);
+        });
+    }
+
+    /// `configure_asset` now refuses a haircut above 100%, so the guard inside
+    /// `risk::collateral_value` is only reachable through a config stored before that check
+    /// existed. It must still fail with its own message rather than value the collateral at a
+    /// negative number.
+    #[test]
+    #[should_panic(expected = "haircut exceeds 100%")]
+    fn a_stored_haircut_above_one_hundred_percent_cannot_be_drawn_against() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
+        store_legacy_haircut(&h, 10_001);
+        h.credit_line.draw(
+            &h.borrower,
+            &id,
+            &(10 * PRICE_SCALE),
+            &Address::generate(&h.env),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "haircut exceeds 100%")]
+    fn a_stored_haircut_above_one_hundred_percent_makes_the_ltv_view_panic() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        store_legacy_haircut(&h, 10_001);
+        h.credit_line.ltv(&id);
+    }
+
+    #[test]
+    fn a_stored_haircut_above_one_hundred_percent_is_repaired_by_configuring_a_valid_one() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
+        store_legacy_haircut(&h, 10_001);
+        assert!(h.credit_line.try_ltv(&id).is_err());
+
+        reconfigure_haircut(&h, 500);
+        assert_eq!(h.credit_line.ltv(&id).collateral_value, 950 * PRICE_SCALE);
+    }
+
+    /// The largest pledge that can be valued at a price of 1.0: `units * price` must fit in
+    /// `i128`.
+    const LARGEST_VALUABLE_UNITS: i128 = i128::MAX / PRICE_SCALE;
+
+    #[test]
+    fn sync_collateral_accepts_a_pledge_too_large_to_value() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        // There is no upper bound on the figure: it is stored, and valuing it is what traps.
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(i128::MAX / 2));
+        assert_eq!(h.credit_line.line(&id).pledged_units, i128::MAX / 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "collateral_value: overflow")]
+    fn the_ltv_view_traps_on_a_pledge_too_large_to_value() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(i128::MAX / 2));
+        h.credit_line.ltv(&id);
+    }
+
+    #[test]
+    #[should_panic(expected = "collateral_value: overflow")]
+    fn a_draw_traps_on_a_pledge_too_large_to_value() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(i128::MAX / 2));
+        h.credit_line
+            .draw(&h.borrower, &id, &PRICE_SCALE, &Address::generate(&h.env));
+    }
+
+    #[test]
+    #[should_panic(expected = "collateral_value: overflow")]
+    fn poke_traps_on_a_pledge_too_large_to_value() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(i128::MAX / 2));
+        h.credit_line.poke(&id);
+    }
+
+    /// `PledgeVault::release` asks `ltv_after` with the figure it wants to leave behind, so an
+    /// absurd figure must trap there too instead of reporting a value.
+    #[test]
+    #[should_panic(expected = "collateral_value: overflow")]
+    fn ltv_after_traps_on_a_figure_too_large_to_value() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line.ltv_after(&id, &(i128::MAX / 2));
+    }
+
+    #[test]
+    fn a_pledge_too_large_to_value_is_repaired_by_syncing_a_real_figure() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(i128::MAX / 2));
+        assert!(h.credit_line.try_ltv(&id).is_err());
+        // The view that takes its own figure does not depend on the stored one.
+        assert_eq!(
+            h.credit_line
+                .ltv_after(&id, &(1_000 * PRICE_SCALE))
+                .collateral_value,
+            950 * PRICE_SCALE
+        );
+
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
+        assert_eq!(h.credit_line.ltv(&id).collateral_value, 950 * PRICE_SCALE);
+    }
+
+    #[test]
+    fn the_largest_valuable_pledge_is_valued_and_one_more_unit_traps() {
+        let h = setup(500, PRICE_SCALE, PriceStatus::Ok);
+        let id = open_and_fund(&h, 1_000 * PRICE_SCALE, 1_000 * PRICE_SCALE);
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &LARGEST_VALUABLE_UNITS);
+        // 95% of the pledge at a price of 1.0, rounded down at each step like `collateral_value`.
+        assert_eq!(
+            h.credit_line.ltv(&id).collateral_value,
+            LARGEST_VALUABLE_UNITS * 9_500 / 10_000
+        );
+
+        h.credit_line
+            .sync_collateral(&h.admin, &id, &(LARGEST_VALUABLE_UNITS + 1));
+        assert!(h.credit_line.try_ltv(&id).is_err());
+    }
+
     // --- open input bounds ----------------------------------------------------------------
 
     fn try_open(
