@@ -25,7 +25,7 @@ function keyDb(keyOverrides: Record<string, unknown> | null = {}) {
       ? null
       : {
           id: "row-1", partyId: PARTY, stellarAccount: ACCOUNT, keyId: KEY_ID,
-          secretCiphertext: encryptSecret(SECRET, SECRET_KEY), label: null, status: "active",
+          secretCiphertext: encryptSecret(SECRET, SECRET_KEY), label: null, scope: "trade", status: "active",
           createdAt: new Date(NOW_MS), lastUsedAt: null, revokedAt: null, ...keyOverrides,
         };
   const keys: unknown[] = key ? [key] : [];
@@ -79,7 +79,7 @@ describe("verifyApiKeyRequest", () => {
   it("accepts a correctly signed request and returns the key's party and account", async () => {
     const { db } = keyDb();
     await expect(verifyApiKeyRequest(db, SECRET_KEY, request(), NOW_MS)).resolves.toEqual({
-      ok: true, partyId: PARTY, stellarAccount: ACCOUNT, keyId: KEY_ID,
+      ok: true, partyId: PARTY, stellarAccount: ACCOUNT, keyId: KEY_ID, scope: "trade",
     });
   });
 
@@ -275,6 +275,84 @@ describe("API-key requests through the server", () => {
     expect(key!.revokedAt).toEqual(originalRevokedAt);
     expect(audit).toHaveLength(1);
   });
+
+  it("creates a read-scoped key, audits scope, and returns scope in GET /v1/api-keys", async () => {
+    const { db, audit } = keyDb(null);
+    const app = buildServer({ config, db, contracts: {} as ContractClients });
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/v1/api-keys",
+      headers: session,
+      payload: { label: "reporting", scope: "read" },
+    });
+    expect(created.statusCode).toBe(201);
+    const body = created.json();
+    expect(body.scope).toBe("read");
+    expect(audit[0]).toMatchObject({
+      action: "api_key.create",
+      payload: { keyId: body.keyId, partyId: PARTY, scope: "read" },
+    });
+
+    const listed = await app.inject({ method: "GET", url: "/v1/api-keys", headers: session });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().keys[0]).toMatchObject({ keyId: body.keyId, label: "reporting", scope: "read" });
+  });
+
+  it("enforces read-only scope: allows GET positions and refuses mutating routes with 403", async () => {
+    const { db } = keyDb({ scope: "read" });
+    const app = buildServer({ config, db, contracts: {} as ContractClients });
+
+    const ts = String(Math.floor(Date.now() / 1000));
+    const getUrl = `/v1/positions?party=${PARTY}`;
+    const getSig = signRequest(SECRET, { timestamp: ts, nonce: "nonce-read-get-0001", method: "GET", url: getUrl, rawBody: Buffer.alloc(0) });
+    const getRes = await app.inject({
+      method: "GET",
+      url: getUrl,
+      headers: { "x-api-key": KEY_ID, "x-timestamp": ts, "x-nonce": "nonce-read-get-0001", "x-signature": getSig },
+    });
+    expect(getRes.statusCode).toBe(200);
+
+    const postBody = JSON.stringify({ signedXdr: "AAAA" });
+    const postSig = signRequest(SECRET, { timestamp: ts, nonce: "nonce-read-post-001", method: "POST", url: "/v1/tx/submit", rawBody: Buffer.from(postBody) });
+    const postRes = await app.inject({
+      method: "POST",
+      url: "/v1/tx/submit",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": KEY_ID,
+        "x-timestamp": ts,
+        "x-nonce": "nonce-read-post-001",
+        "x-signature": postSig,
+      },
+      payload: postBody,
+    });
+    expect(postRes.statusCode).toBe(403);
+    expect(postRes.json().error).toMatch(/read-only/i);
+  });
+
+  it("allows trade-scoped (default/existing) keys to reach mutating routes", async () => {
+    const { db } = keyDb({ scope: "trade" });
+    const app = buildServer({ config, db, contracts: {} as ContractClients });
+
+    const ts = String(Math.floor(Date.now() / 1000));
+    const postBody = JSON.stringify({});
+    const postSig = signRequest(SECRET, { timestamp: ts, nonce: "nonce-trade-post-01", method: "POST", url: "/v1/tx/submit", rawBody: Buffer.from(postBody) });
+    const postRes = await app.inject({
+      method: "POST",
+      url: "/v1/tx/submit",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": KEY_ID,
+        "x-timestamp": ts,
+        "x-nonce": "nonce-trade-post-01",
+        "x-signature": postSig,
+      },
+      payload: postBody,
+    });
+    // Passes auth (400 schema validation, not 401/403).
+    expect(postRes.statusCode).toBe(400);
+  });
 });
 
 describe("client address behind a proxy", () => {
@@ -307,5 +385,30 @@ describe("client address behind a proxy", () => {
     // A different claimed address does not escape the lockout: they all look like the same caller.
     const other = await app.inject({ method: "GET", url: "/v1/positions?party=x", headers: bad("198.51.100.9") });
     expect(other.statusCode).toBe(429);
+  });
+
+  it("counts failed bearer-token checks in the per-address failure window without affecting valid tokens", async () => {
+    const app = buildServer({ config: { ...config, trustProxy: true }, db: keyDb().db, contracts: {} as ContractClients });
+    for (let i = 0; i < 31; i++) {
+      await app.inject({
+        method: "GET",
+        url: "/v1/positions?party=x",
+        headers: { authorization: "Bearer bad.jwt.token", "x-forwarded-for": "203.0.113.88" },
+      });
+    }
+    const locked = await app.inject({
+      method: "GET",
+      url: "/v1/positions?party=x",
+      headers: { authorization: "Bearer bad.jwt.token", "x-forwarded-for": "203.0.113.88" },
+    });
+    expect(locked.statusCode).toBe(429);
+
+    const validToken = signSessionToken(ACCOUNT, config.jwtSigningSecret);
+    const ok = await app.inject({
+      method: "GET",
+      url: `/v1/positions?party=${PARTY}`,
+      headers: { authorization: `Bearer ${validToken}`, "x-forwarded-for": "198.51.100.10" },
+    });
+    expect(ok.statusCode).toBe(200);
   });
 });

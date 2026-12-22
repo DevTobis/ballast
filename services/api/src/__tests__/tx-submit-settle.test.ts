@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const logger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+vi.mock("@ballast/observability", async (original) => ({
+  ...(await original<typeof import("@ballast/observability")>()),
+  createLogger: () => logger,
+}));
+import { TransactionRejectedError } from "@ballast/contract-clients";
 import { schema, type Database } from "@ballast/db";
 import type { ApiConfig } from "../config.js";
 import type { ChainGateway } from "../chain.js";
@@ -115,6 +122,10 @@ describe("POST /v1/tx/submit when settling throws after the send", () => {
     expect(res.json()).toMatchObject({ txHash: TX_HASH, status: "settled", ledger: 777 });
     expect(send).toHaveBeenCalledTimes(1);
     expect(outcome).toHaveBeenCalledTimes(2);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ txHash: TX_HASH }),
+      "settle attempt failed; intent is still pending",
+    );
   });
 
   it("answers 202 pending, not 500, when every settle attempt throws", async () => {
@@ -145,5 +156,50 @@ describe("POST /v1/tx/submit when settling throws after the send", () => {
 
     expect(res.statusCode).toBe(502);
     expect(outcome).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /v1/tx/submit when the send fails", () => {
+  const submit = async (failure: unknown) => {
+    const { app, send } = server(vi.fn());
+    send.mockRejectedValue(failure);
+    return app.inject({
+      method: "POST", url: "/v1/tx/submit",
+      headers: bearer(PARTY.account), payload: { signedXdr: "AAAA-signed" },
+    });
+  };
+  afterEach(() => logger.error.mockClear());
+
+  it.each([
+    "request to https://rpc.internal.example/v1/SECRET-KEY failed, reason: socket hang up",
+    "getaddrinfo ENOTFOUND rpc.internal.example",
+    "connect ECONNREFUSED 10.0.3.7:8000",
+  ])("tells the caller nothing about the infrastructure: %s", async (message) => {
+    const failure = new Error(message);
+    const res = await submit(failure);
+
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: "submission failed" });
+    expect(res.body).not.toMatch(/internal|example|SECRET|10\.0\.3\.7/);
+    // The whole error is in the server log.
+    expect(logger.error).toHaveBeenCalledWith({ err: failure, txHash: TX_HASH }, "transaction submission failed");
+  });
+
+  it("gives the network's result code for a rejection, and nothing else from the message", async () => {
+    const res = await submit(
+      new TransactionRejectedError('network rejected the transaction ({"fee_charged":"100","result":"tx_bad_seq"})', "tx_bad_seq"),
+    );
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: "submission failed", reason: "tx_bad_seq" });
+  });
+
+  it("gives no reason for a rejection that carried no code", async () => {
+    const res = await submit(new TransactionRejectedError("network rejected the transaction (no detail)", undefined));
+    expect(res.json()).toEqual({ error: "submission failed" });
+  });
+
+  it("does not take a code from an error that only looks like a rejection", async () => {
+    const res = await submit(Object.assign(new Error("boom"), { resultCode: "https://rpc.internal.example" }));
+    expect(res.json()).toEqual({ error: "submission failed" });
   });
 });

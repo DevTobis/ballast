@@ -40,7 +40,7 @@ import { decimalStringToScaled, scaledToDecimalString } from "@ballast/domain-ty
 import type { CreditLineClient, PledgeVaultClient } from "@ballast/contract-clients";
 import type { KmsSigner } from "@ballast/operator-signing";
 import { signAndSubmit, type NetworkSubmissionConfig } from "./submit.js";
-import { emptyResult, type JobResult } from "./types.js";
+import { emptyResult, recordRowError, type JobResult } from "./types.js";
 
 const UNHEALTHY = new Set(["MarginCall", "Liquidation"]);
 
@@ -88,7 +88,11 @@ export async function runCureExpiryJob(
         }
 
         if (onChain.breachLedger == null) {
-          await signAndSubmit(signer, await creditLineClient.poke(contractLine, keeper), network);
+          await signAndSubmit(signer, await creditLineClient.poke(contractLine, keeper), network, {
+            job: "cure-expiry",
+            line: line.id,
+            call: "poke",
+          });
           result.skipped++; // armed now; liquidation needs a later ledger, i.e. a later run
           continue;
         }
@@ -126,7 +130,11 @@ export async function runCureExpiryJob(
       const txHashes: string[] = [];
       if (!alreadyLiquidating) {
         txHashes.push(
-          await signAndSubmit(signer, await creditLineClient.liquidate(keeper, contractLine, "transfer"), network),
+          await signAndSubmit(signer, await creditLineClient.liquidate(keeper, contractLine, "transfer"), network, {
+            job: "cure-expiry",
+            line: line.id,
+            call: "credit_line.liquidate",
+          }),
         );
       }
 
@@ -143,6 +151,7 @@ export async function runCureExpiryJob(
               lenderAccount.stellarAccount,
             ),
             network,
+            { job: "cure-expiry", line: line.id, call: "pledge_vault.liquidate" },
           ),
         );
       }
@@ -200,7 +209,7 @@ export async function runCureExpiryJob(
 
       result.processed++;
     } catch (err) {
-      result.errors.push({ id: line.id, message: err instanceof Error ? err.message : String(err) });
+      recordRowError(result, line.id, err);
     }
   }
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { submitMock } = vi.hoisted(() => ({ submitMock: vi.fn() }));
 
@@ -33,7 +33,30 @@ beforeEach(() => {
   process.env.STELLAR_NETWORK_PASSPHRASE = "Standalone Network ; February 2017";
 });
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe("runRepoUnwindJob", () => {
+  it("in a dry run, builds the unwind but signs, sends and books nothing", async () => {
+    vi.stubEnv("KEEPER_DRY_RUN", "true");
+    signer.sign.mockClear();
+    const trade = { id: "trade-uuid-dry", contractTradeId: "7", status: "settled", maturityAt: new Date(Date.now() - 1000) };
+    const db = makeDb([trade]);
+    const repoDvpClient = {
+      trade: vi.fn().mockResolvedValue({ status: "Settled" }),
+      unwind: vi.fn().mockResolvedValue("unsigned-xdr"),
+    };
+
+    const result = await runRepoUnwindJob(db, repoDvpClient as any, signer as any);
+
+    expect(repoDvpClient.unwind).toHaveBeenCalledWith("GKEEPER", 7n);
+    expect(signer.sign).not.toHaveBeenCalled();
+    expect(submitMock).not.toHaveBeenCalled();
+    expect(db.update).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 0, skipped: 1, errors: [] });
+  });
+
   it("does nothing when no repo trades are due", async () => {
     const db = makeDb([]);
     const repoDvpClient = { unwind: vi.fn() };
