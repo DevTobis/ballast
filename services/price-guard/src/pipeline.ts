@@ -14,6 +14,7 @@ import { loadNetworkConfig } from "@ballast/network-config";
 import type { AssetConfig } from "@ballast/domain-types";
 import type { PriceGuardClient } from "@ballast/contract-clients";
 import { getIndependentFeedAdapter, getIssuerNavAdapter } from "./adapters/registry.js";
+import { divergenceBps } from "./divergence.js";
 import { attestNav } from "./navAttestor.js";
 import { scaledToDecimalString } from "./scaled.js";
 import { submitSignedTx, type KmsSigner, type SubmitResult } from "@ballast/operator-signing";
@@ -43,13 +44,6 @@ async function settle(asset: AssetConfig, source: string, read: Promise<Reading>
     logger.error({ err, assetId: asset.id, code: asset.code }, `price-guard: ${asset.code}: ${reason}`);
     return undefined;
   }
-}
-
-/** Absolute disagreement between two readings, in basis points of the first. */
-function divergenceBps(a: bigint, b: bigint): number {
-  if (a === 0n) return Number.POSITIVE_INFINITY;
-  const diff = a > b ? a - b : b - a;
-  return Number((diff * 10_000n) / a);
 }
 
 /**
