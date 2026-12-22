@@ -36,7 +36,8 @@ has been paid. `booked: false` means recording it failed: the row is left `bookk
 - The caller does not decide where money goes. A payout is refused unless the destination is in
   `PAYOUT_HOP_ALLOWED_DESTINATIONS`, the asset is `PAYOUT_HOP_USDC_ISSUER`'s USDC, the amount is positive
   and at most `PAYOUT_HOP_MAX_AMOUNT` whole USDC (default 5000), and the memo fits. Startup fails if the
-  issuer or destination list is missing or contains an invalid G-address.
+  issuer or destination list is missing or contains an invalid G-address, or if `PAYOUT_HOP_MAX_AMOUNT`
+  is set but is not a positive whole number.
 - The first leg must have landed. Before anything is claimed, `RpcFirstLegVerifier` (`src/firstLeg.ts`)
   fetches the hash with RPC `getTransaction` and requires status `SUCCESS` and at least `amount` of
   `PAYOUT_HOP_USDC_ISSUER`'s USDC paid to the operator account, counted from classic `payment` operations

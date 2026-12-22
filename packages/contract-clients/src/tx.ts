@@ -24,6 +24,28 @@ function describe(errorResult: unknown): string {
   }
 }
 
+/**
+ * The network answered `sendTransaction` with a refusal. The message holds the whole decoded result,
+ * for logs. `resultCode` is safe to show a caller: a protocol transaction result code such as
+ * `tx_bad_seq`, or `try_again_later` when the network was too busy to take it.
+ */
+export class TransactionRejectedError extends Error {
+  constructor(
+    message: string,
+    readonly resultCode: string | undefined,
+  ) {
+    super(message);
+    this.name = "TransactionRejectedError";
+  }
+}
+
+/** The result code of a decoded `TransactionResult`, spelled as the protocol does (`tx_bad_seq`). */
+function resultCodeOf(errorResult: unknown): string | undefined {
+  const type = (errorResult as { result?: { type?: unknown } } | undefined)?.result?.type;
+  if (typeof type !== "string" || !/^tx[A-Za-z]+$/.test(type)) return undefined;
+  return type.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+}
+
 /** Sends a signed envelope and returns its hash. Does not wait for it to close. */
 export async function sendSignedTx(config: NetworkConfig, signedXdr: string): Promise<string> {
   const server = new rpc.Server(config.rpcUrl, { allowHttp: config.rpcUrl.startsWith("http://") });
@@ -32,10 +54,13 @@ export async function sendSignedTx(config: NetworkConfig, signedXdr: string): Pr
   return withRpcRetry(async () => {
     const sent = await server.sendTransaction(tx);
     if (sent.status === "ERROR") {
-      throw new Error(`contract-clients: network rejected the transaction (${describe(sent.errorResult)})`);
+      throw new TransactionRejectedError(
+        `contract-clients: network rejected the transaction (${describe(sent.errorResult)})`,
+        resultCodeOf(sent.errorResult),
+      );
     }
     if (sent.status === "TRY_AGAIN_LATER") {
-      throw new Error("contract-clients: network is busy, try submitting again");
+      throw new TransactionRejectedError("contract-clients: network is busy, try submitting again", "try_again_later");
     }
     return sent.hash;
   });
