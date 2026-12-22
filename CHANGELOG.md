@@ -6,16 +6,92 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- `PRD.md` section 9 lists every route `services/api` registers (41, up from 17), with how each is authenticated, where
+  behaviour differs from the original design, which webhook events are deliverable and which are reserved, and a
+  "Not yet" list. `services/api/src/__tests__/prd-routes.test.ts` fails when the list and the code disagree (#923).
+- Optional expiry for institution API keys (`expiresInDays` on creation, `expiresAt` in the list,
+  an `x-api-key-expires-at` warning header in the last 7 days). Needs database migration `0015`.
+- `PriceGuard` implements the SEP-40 Oracle Consumer Interface, version 0.1.0 (#795): `base`, `assets`,
+  `decimals` (7), `resolution` (60 s), `price`, `prices` and `lastprice`, so protocols such as Blend can read it.
+  The view returns `None` unless the guard's status is `Ok`; Ballast's own contracts still use
+  `guarded_price`. **Breaking:** `lastprice(asset: Address) -> GuardedPrice`, an alias of `guarded_price`
+  that nothing in this repository called, is replaced by the SEP's `lastprice(asset: Asset) -> Option<PriceData>`.
+  The new `Assets` list fills as assets are configured; an asset configured before this change is listed
+  once `configure_asset` is called for it again.
+- `scripts/verify-deployment.sh [network]`: a read-only (simulation only, no funded account) check that a deployment's
+  contracts, roles, asset config, price guard, exit-desk float and repo cure window match what the deploy scripts set
+  (#751).
+- `PRD.md` has an "Implementation status" section: every Phase 1-3 feature and every §6.2-6.5 item marked
+  Built, Partial, Diverged or Not started, with a note and a link to the code. Version bumped to 1.1 (#748).
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
+- A bats-core harness for the shell scripts (`pnpm test:scripts`, `scripts/test/`, a new CI job),
+  with tests for the `retry()` helper: attempt count, exit status, the failure line and the stdout
+  of the final attempt. They run against stubs, so they need no Stellar CLI, network or sleeping.
+- `scripts/doctor.sh [--for deploy|dev|mainnet]` checks required tools and versions; `deploy.sh`,
+  `dev-setup.sh` and `deploy-mainnet-prices.sh` run it first (#750).
+- `scripts/check-deploy-config.sh`, run in CI: `docker compose config` on both compose files, the expected
+  service list with and without the `lending` and `seed` profiles, every variable the prod compose reads
+  being in `deploy/.env.prod.example`, and `caddy validate` on `deploy/Caddyfile`. Dummy values only (#772).
 
 ### Changed
+- Console accessibility: every input and select in the borrower, lender, repo and exit views has an
+  accessible name (the per-line fund and withdraw fields name their line), errors are announced as
+  alerts and loading as status, the selected credit line is marked with `aria-pressed`, and inputs
+  show a focus outline. `vitest-axe` checks these views.
+- The license is now MIT everywhere it is declared: `contracts/Cargo.toml` said `UNLICENSED` (inherited by all nine
+  crates) and no `package.json` had a `license` field, while `LICENSE` and the README say MIT (#760).
+- `services/api`'s `typecheck` now also checks the e2e drills (`e2e/*.ts`) through `tsconfig.e2e.json`, so a drill
+  that no longer compiles fails CI instead of the next testnet run (#737).
+- `scripts/deploy.sh` refuses to start if any of the nine role identities or `.env.<network>-deploy` already
+  exists, and says which, instead of silently regenerating the keys of the live deployment. `--force` (or
+  `FORCE_REDEPLOY=1`) goes ahead after moving the old deploy file to `.env.<network>-deploy.<timestamp>.bak`
+  and writing the old secret keys to a `0600` `.keys.bak` file. New `scripts/check-deploy-guard.sh` tests it
+  offline (#761).
 - **Breaking (`pledge-vault` ABI, #180):** `PledgeVault::configure_asset` now takes only
   `admin, asset, credit_line, custody_mode`; its `price_guard`, `haircut_bps` and `thresholds`
   arguments are gone, and `asset_configured` carries `(credit_line, custody_mode)`. `release`
   checks post-release health with the new `CreditLine::ltv_after(line, new_units)`, so CreditLine's
   risk config is the only one. `scripts/deploy.sh` and `scripts/redeploy-price-guard.sh` are
   updated; an existing deployment needs PledgeVault redeployed (stored `AssetConfig` changed shape).
+
+### Security
+- `POST /v1/tx/submit` no longer echoes the raw send error, which could name the RPC host and any key in
+  its URL (#919). A failed send answers `{ error: "submission failed", reason? }`, where `reason` is the
+  network's result code; the full error is logged (it was not before: Fastify's logger is off, so
+  `request.log` wrote nothing). `GET /v1/tx/:hash` now reports a fixed message for a failed settle
+  attempt instead of the stored exception.
+- The sanctions screen no longer drops listed names shorter than five characters (#870). Short aliases
+  such as `ETA` and `BNC`, and listings whose only name is short (`KOTI CORP`), are now matched;
+  matching is still on the whole name, so `ETA Holdings` does not match `ETA`. Only names with nothing
+  to match on (digits alone, one or two characters, a single generic word such as `BANK` or `ABU`) are
+  left out, and the count and reasons are logged at every load. On the OFAC files of 2026-12-17 this
+  recovers 881 of 943 dropped names and cuts the listings with no screened name from 119 to 3.
+### Fixed
+- `RepoDvP::call_margin` and `default_close` now check that the `keeper` argument is the stored keeper
+  (#844); before, any address that also signed was accepted. A mismatch panics with
+  `repo-dvp: keeper argument mismatch`. The keeper's own flow is unchanged.
+- `issuer-gateway`: a `POST` with no body, a `null` body or a body that is not a JSON object now returns
+  `400 request body must be a JSON object` on all five routes, instead of a 500 from destructuring
+  `req.body` (#925).
+- `RepoDvP::unwind` signed by the cash borrower now cuts the borrower's leg-2 USDC allowance to the
+  sum still owed on their other settled trades (zero when none) instead of leaving the full ceiling
+  spendable for up to a week (#843). The borrower's transaction now authorizes one more nested call, an
+  `approve` on USDC, which a fresh simulation includes; a client that built the authorization by hand
+  must add it. A lender's or keeper's `unwind` and both default paths are unchanged, because the
+  borrower does not sign them; the leftover is documented.
+### Security
+- The webhook SSRF guard refuses every block of the IANA special-purpose IPv4 registry (it missed the
+  TEST-NET ranges, 192.88.99.0/24 and others) and the IPv6 form of a private IPv4 address:
+  `https://[::ffff:127.0.0.1]/` is written `[::ffff:7f00:1]` by the URL parser, which the old check did
+  not recognise (#858). New `WEBHOOK_ALLOWED_PORTS`: a webhook URL's port must be on the list, which
+  defaults to 443 only in production and to any port elsewhere.
+### Fixed
+- `PriceGuard` no longer lets one huge reading block later publishes (#783). `publish_nav` and
+  `publish_source` reject a price above `MAX_PRICE` (10^9 in 7-decimal fixed point), and the band,
+  daily-move and window checks use `checked_mul`, treating an unrepresentable deviation as outside
+  the band (`Degraded` or `Halted`) instead of reverting. This is an upgrade-only change to
+  `price-guard`; a deployed contract keeps the old behaviour until it is upgraded.
 
 ## 2026-10-09
 

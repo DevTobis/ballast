@@ -83,14 +83,19 @@ export function XdrOutput({ tx, onDismiss }: { tx: BuiltTx; onDismiss: () => voi
   }
 
   const busy = phase === "signing" || phase === "submitting";
-  const tone = phase === "failed" || phase === "expired" ? "border-accent text-accent" : "border-ok text-ok";
+  const isKnownPhase = phase in PHASE_LABEL;
+  const label = isKnownPhase ? PHASE_LABEL[phase] : `STATUS: ${String(phase).toUpperCase()}`;
+  const tone =
+    phase === "failed" || phase === "expired" || !isKnownPhase
+      ? "border-accent text-accent"
+      : "border-ok text-ok";
   const explorerUrl = txExplorerUrl(tx.txHash);
 
   return (
     <div className={`border bg-bg p-3 ${tone.split(" ")[0]}`} aria-live="polite">
       <div className="mb-2 flex items-center justify-between gap-3">
         <output className={`text-xs uppercase tracking-[0.15em] ${tone.split(" ")[1]}`}>
-          &gt;&gt;&gt; {PHASE_LABEL[phase]}
+          &gt;&gt;&gt; {label}
         </output>
         <button onClick={onDismiss} className="text-xs text-fg-dim hover:text-fg" aria-label="Dismiss">
           [ X ]
@@ -132,7 +137,11 @@ export function XdrOutput({ tx, onDismiss }: { tx: BuiltTx; onDismiss: () => voi
         />
       )}
 
-      {error && <p className="mb-2 text-xs text-accent">ERROR: {error}</p>}
+      {error && (
+        <p role="alert" className="mb-2 text-xs text-accent">
+          ERROR: {error}
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-fg-dim">
@@ -141,6 +150,7 @@ export function XdrOutput({ tx, onDismiss }: { tx: BuiltTx; onDismiss: () => voi
           {phase === "expired" && "This transaction was never signed in time; nothing moved. Build it again."}
           {phase === "pending" && "Sent, but no verdict yet. Check again in a few seconds."}
           {(phase === "ready" || busy) && "Signed in your wallet. Your key never reaches Ballast."}
+          {!isKnownPhase && "Unexpected transaction status. Check the explorer or rebuild the transaction."}
         </p>
         <div className="flex gap-2">
           {phase === "ready" && <Button onClick={copy}>{copied ? "COPIED" : "COPY XDR"}</Button>}
@@ -150,7 +160,7 @@ export function XdrOutput({ tx, onDismiss }: { tx: BuiltTx; onDismiss: () => voi
             </Button>
           )}
           {phase === "pending" && <Button onClick={recheck}>CHECK STATUS</Button>}
-          {(phase === "settled" || phase === "failed" || phase === "expired") && (
+          {(phase === "settled" || phase === "failed" || phase === "expired" || !isKnownPhase) && (
             <Button onClick={onDismiss}>DONE</Button>
           )}
         </div>

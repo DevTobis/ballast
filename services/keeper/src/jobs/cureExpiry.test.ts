@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { schema } from "@ballast/db";
 
 const { submitMock } = vi.hoisted(() => ({ submitMock: vi.fn() }));
@@ -113,6 +113,10 @@ function clients(view: object, onChain: object, heldUnits: bigint = 1_500_000_00
 const run = (db: any, c: ReturnType<typeof clients>) =>
   runCureExpiryJob(db, c.creditLine as any, c.vault as any, signer as any);
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 beforeEach(() => {
   submitMock.mockReset();
   let n = 0;
@@ -169,6 +173,28 @@ describe("runCureExpiryJob", () => {
 
     expect(await run(db, c)).toEqual({ processed: 0, skipped: 1, errors: [] });
     expect(submitMock).not.toHaveBeenCalled();
+  });
+
+  it("in a dry run, stops a liquidation at its first call and writes nothing", async () => {
+    vi.stubEnv("KEEPER_DRY_RUN", "true");
+    signer.sign.mockClear();
+    const { db, inserted, updated } = makeDb(
+      fixtures([
+        { toState: "Liquidation", createdAt: new Date() },
+        { toState: "MarginCall", createdAt: longAgo() },
+      ]),
+    );
+    const c = clients({ state: "Liquidation", priceStatus: "Ok" }, { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" });
+
+    expect(await run(db, c)).toEqual({ processed: 0, skipped: 1, errors: [] });
+
+    expect(c.creditLine.liquidate).toHaveBeenCalledWith("GKEEPER", 42n, "transfer");
+    // The vault leg is only valid once the credit line is liquidating, so the run stops before it.
+    expect(c.vault.liquidate).not.toHaveBeenCalled();
+    expect(signer.sign).not.toHaveBeenCalled();
+    expect(submitMock).not.toHaveBeenCalled();
+    expect(inserted).toEqual([]);
+    expect(updated).toEqual([]);
   });
 
   it("liquidates an armed, confirmed breach past its cure window and sends the collateral to the lender", async () => {
@@ -256,6 +282,28 @@ describe("runCureExpiryJob", () => {
 
     expect(result.processed).toBe(0);
     expect(result.errors).toHaveLength(1);
+    expect(inserted).toHaveLength(0);
+    expect(updated).toHaveLength(0);
+  });
+
+  it("errors without submitting anything when the lender has no stellar account on file", async () => {
+    const rows = fixtures([{ toState: "Liquidation", createdAt: longAgo() }]);
+    rows.set(schema.partyAccount, []);
+    const { db, inserted, updated } = makeDb(rows);
+    // Armed, past its cure window and the vault agrees on units: only the missing account stops it.
+    const c = clients(
+      { state: "Liquidation", priceStatus: "Ok" },
+      { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" },
+    );
+
+    expect(await run(db, c)).toEqual({
+      processed: 0,
+      skipped: 0,
+      errors: [{ id: "line-1", message: "no stellar account on file for lender lender-party" }],
+    });
+    expect(c.creditLine.liquidate).not.toHaveBeenCalled();
+    expect(c.vault.liquidate).not.toHaveBeenCalled();
+    expect(submitMock).not.toHaveBeenCalled();
     expect(inserted).toHaveLength(0);
     expect(updated).toHaveLength(0);
   });

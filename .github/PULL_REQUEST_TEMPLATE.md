@@ -17,6 +17,7 @@
 
 - [ ] `pnpm build && pnpm typecheck && pnpm test` (TypeScript changes)
 - [ ] `cd contracts && cargo test --workspace` (contract changes)
+- [ ] `shellcheck` (`scripts/` changes, command in CONTRIBUTING.md)
 - [ ] `scripts/e2e-*.sh` against a running stack (on-chain behaviour or `services/api` route changes), or say below why not
 
 <!-- Paste anything notable from the runs, or say what you could not run and why. -->
