@@ -96,6 +96,11 @@ export const api = {
     } catch (err) {
       // 422 is "it closed, and failed on-chain" — a result, not a transport error.
       if (err instanceof ApiError && err.status === 422 && err.body) return err.body as TxResult;
+      // A rejection carries the network's result code (`tx_bad_seq`); keep it in what the user reads.
+      const reason = err instanceof ApiError ? (err.body as { reason?: unknown } | undefined)?.reason : undefined;
+      if (err instanceof ApiError && typeof reason === "string") {
+        throw new ApiError(err.status, `${err.message}: ${reason}`, err.body);
+      }
       throw err;
     }
   },

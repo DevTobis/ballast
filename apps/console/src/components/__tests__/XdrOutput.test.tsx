@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { XdrOutput } from "../XdrOutput.tsx";
 import { AuthProvider } from "../../lib/auth.tsx";
 import { signTransaction } from "@stellar/freighter-api";
@@ -130,6 +130,58 @@ describe("XdrOutput component", () => {
     expect(screen.getByRole("button", { name: "DONE" })).toBeTruthy();
   });
 
+  it("renders expired label, message, and DONE button when CHECK STATUS (settleTx) returns expired", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "SIGNED" } as any);
+    vi.mocked(api.submitTx).mockResolvedValue({ status: "pending", ledger: null, txHash: mockTx.txHash } as any);
+    vi.mocked(api.settleTx).mockResolvedValue({ status: "expired", ledger: null, txHash: mockTx.txHash } as any);
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "CHECK STATUS" })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "CHECK STATUS" }));
+    expect(api.settleTx).toHaveBeenCalledWith(mockSession.token, mockTx.txHash);
+
+    await waitFor(() => expect(screen.getByText(">>> EXPIRED / NEVER SIGNED")).toBeTruthy());
+    expect(screen.getByText(/never signed in time/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "DONE" })).toBeTruthy();
+  });
+
+  it("renders a generic fallback label and DONE button for unknown future statuses", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "SIGNED" } as any);
+    vi.mocked(api.submitTx).mockResolvedValue({ status: "superseded", ledger: null, txHash: mockTx.txHash } as any);
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+
+    await waitFor(() => expect(screen.getByText(">>> STATUS: SUPERSEDED")).toBeTruthy());
+    expect(screen.getByText(/unexpected transaction status/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "DONE" })).toBeTruthy();
+  });
+
+  it("announces a declined signature as an alert", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "", error: { message: "user declined" } } as any);
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe("ERROR: user declined");
+  });
+
   it("shows the full transaction hash", () => {
     render(
       <AuthProvider>
@@ -152,5 +204,130 @@ describe("XdrOutput component", () => {
     expect(closeButton).toBeTruthy();
     fireEvent.click(closeButton);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("pending flow: shows CHECK STATUS, calls settleTx(token, txHash), and flips to settled", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "SIGNED_XDR" } as any);
+    vi.mocked(api.submitTx).mockResolvedValue({
+      status: "pending",
+      ledger: null,
+      txHash: mockTx.txHash,
+    } as any);
+    vi.mocked(api.settleTx).mockResolvedValue({
+      status: "settled",
+      ledger: 987654,
+      txHash: mockTx.txHash,
+    } as any);
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(">>> SUBMITTED / NOT CLOSED YET")).toBeTruthy();
+    });
+    const checkBtn = screen.getByRole("button", { name: "CHECK STATUS" });
+    expect(checkBtn).toBeTruthy();
+
+    fireEvent.click(checkBtn);
+    expect(api.settleTx).toHaveBeenCalledWith(mockSession.token, mockTx.txHash);
+
+    await waitFor(() => {
+      expect(screen.getByText(">>> SETTLED ON-CHAIN")).toBeTruthy();
+    });
+    expect(screen.getByText("987654")).toBeTruthy();
+  });
+
+  it("settleTx rejection shows error message and remains in pending state", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "SIGNED_XDR" } as any);
+    vi.mocked(api.submitTx).mockResolvedValue({
+      status: "pending",
+      ledger: null,
+      txHash: mockTx.txHash,
+    } as any);
+    vi.mocked(api.settleTx).mockRejectedValueOnce("non-error rejection");
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "CHECK STATUS" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "CHECK STATUS" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("ERROR: status check failed")).toBeTruthy();
+    });
+    expect(screen.getByText(">>> SUBMITTED / NOT CLOSED YET")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "CHECK STATUS" })).toBeTruthy();
+  });
+
+  it("COPY XDR writes tx.xdr to clipboard and shows COPIED for 1.5s", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      render(
+        <AuthProvider>
+          <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+        </AuthProvider>,
+      );
+
+      const copyBtn = screen.getByRole("button", { name: "COPY XDR" });
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledWith(mockTx.xdr);
+      expect(screen.getByRole("button", { name: "COPIED" })).toBeTruthy();
+
+      act(() => {
+        vi.advanceTimersByTime(1500);
+      });
+
+      expect(screen.getByRole("button", { name: "COPY XDR" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders XDR textarea as read-only only in ready phase", async () => {
+    vi.mocked(signTransaction).mockResolvedValue({ signedTxXdr: "SIGNED_XDR" } as any);
+    vi.mocked(api.submitTx).mockResolvedValue({
+      status: "pending",
+      ledger: null,
+      txHash: mockTx.txHash,
+    } as any);
+
+    render(
+      <AuthProvider>
+        <XdrOutput tx={mockTx} onDismiss={vi.fn()} />
+      </AuthProvider>,
+    );
+
+    const textarea = screen.getByLabelText("Unsigned transaction XDR") as HTMLTextAreaElement;
+    expect(textarea).toBeTruthy();
+    expect(textarea.readOnly).toBe(true);
+    expect(textarea.value).toBe(mockTx.xdr);
+
+    fireEvent.click(screen.getByRole("button", { name: "SIGN + SUBMIT" }));
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Unsigned transaction XDR")).toBeNull();
+    });
   });
 });

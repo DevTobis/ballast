@@ -11,7 +11,7 @@ import { schema, type Database } from "@ballast/db";
 import { DELIVERABLE_WEBHOOK_EVENTS } from "@ballast/domain-types";
 import type { ApiConfig } from "../config.js";
 import { encryptSecret, isValidSecretKey } from "../webhooks/secretBox.js";
-import { assertSafeWebhookUrl, UnsafeWebhookUrlError } from "../webhooks/ssrf.js";
+import { assertSafeWebhookUrl, UnsafeWebhookUrlError, webhookAllowedPorts } from "../webhooks/ssrf.js";
 import { withPartyAdvisoryLock } from "../party-lock.js";
 
 const MAX_SUBSCRIPTIONS_PER_PARTY = 10;
@@ -32,6 +32,7 @@ const patchSchema = z
 
 export function registerWebhookRoutes(app: FastifyInstance, db: Database, config: ApiConfig): void {
   const allowHttp = process.env.NODE_ENV !== "production";
+  const allowedPorts = webhookAllowedPorts();
 
   app.get("/v1/webhooks/events", async () => ({ events: DELIVERABLE_WEBHOOK_EVENTS }));
 
@@ -43,7 +44,7 @@ export function registerWebhookRoutes(app: FastifyInstance, db: Database, config
     if (!parsed.success) return reply.code(400).send({ error: "invalid request", issues: parsed.error.issues });
 
     try {
-      await assertSafeWebhookUrl(parsed.data.url, { allowHttp });
+      await assertSafeWebhookUrl(parsed.data.url, { allowHttp, allowedPorts });
     } catch (err) {
       if (err instanceof UnsafeWebhookUrlError) return reply.code(400).send({ error: err.message });
       throw err;
@@ -68,7 +69,7 @@ export function registerWebhookRoutes(app: FastifyInstance, db: Database, config
           partyId: request.partyId,
           url: parsed.data.url,
           events: [...new Set(parsed.data.events)],
-          secretCiphertext: encryptSecret(secret, config.webhookSecretKey),
+          secretCiphertext: encryptSecret(secret, config.webhookSecretKey, "WEBHOOK_SECRET_KEY"),
         })
         .returning();
 
@@ -130,7 +131,7 @@ export function registerWebhookRoutes(app: FastifyInstance, db: Database, config
 
     if (parsed.data.url !== undefined) {
       try {
-        await assertSafeWebhookUrl(parsed.data.url, { allowHttp });
+        await assertSafeWebhookUrl(parsed.data.url, { allowHttp, allowedPorts });
       } catch (err) {
         if (err instanceof UnsafeWebhookUrlError) return reply.code(400).send({ error: err.message });
         throw err;

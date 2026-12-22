@@ -19,7 +19,14 @@ export interface PayoutSigner {
   /** Loads the operator account's current sequence number from the network. */
   loadSequenceAccount(): Promise<Account>;
   /** Signs with the operator keypair and submits to the network. */
-  signAndSubmit(tx: Transaction): Promise<{ hash: string; status: string }>;
+  signAndSubmit(tx: Transaction): Promise<SubmitResult>;
+}
+
+export interface SubmitResult {
+  hash: string;
+  status: string;
+  /** Base64 `TransactionResult` XDR from the RPC, set when `status` is `ERROR`. */
+  errorResultXdr?: string;
 }
 
 /**
@@ -59,11 +66,15 @@ export class OperatorPayoutSigner implements PayoutSigner {
     return account;
   }
 
-  async signAndSubmit(tx: Transaction): Promise<{ hash: string; status: string }> {
+  async signAndSubmit(tx: Transaction): Promise<SubmitResult> {
     const signedXdr = await this.kmsSigner.sign(tx.toXDR());
     const signedTx = TransactionBuilder.fromXDR(signedXdr, this.passphrase) as Transaction;
     const result = await this.rpcServer.sendTransaction(signedTx);
-    this.logger.info({ hash: result.hash, status: result.status }, "payout-hop: submitted anchor hop transaction");
-    return { hash: result.hash, status: result.status };
+    const errorResultXdr = result.status === "ERROR" ? result.errorResult?.toXdr("base64") : undefined;
+    this.logger.info(
+      { hash: result.hash, status: result.status, errorResultXdr },
+      "payout-hop: submitted anchor hop transaction",
+    );
+    return { hash: result.hash, status: result.status, errorResultXdr };
   }
 }

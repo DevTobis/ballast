@@ -98,8 +98,22 @@ repo-unwind and repo-margin schedules to every minute for local work.
   `AWS_REGION`, `KEEPER_KMS_KEY_ID`, `KEEPER_WRAPPED_SECRET`) are listed in `.env.example`.
 - `KEEPER_SYNC_COLLATERAL_CRON`, `KEEPER_CURE_EXPIRY_CRON`, `KEEPER_REPO_UNWIND_CRON`,
   `KEEPER_REPO_MARGIN_CRON`, `KEEPER_INTEREST_ACCRUAL_CRON`, `KEEPER_BALANCE_CRON`: cron overrides.
+- `KEEPER_READ_CONCURRENCY` (default `5`): how many rows `sync-collateral` and `repo-margin` read from the
+  RPC at once. Their read-only calls are independent per row, so a few hundred lines no longer cost a few
+  hundred round trips back to back. Submissions stay strictly serial, and a failed read only errors its own
+  row. `sync-collateral` reads a drifted line again just before submitting, so a pledge or release during
+  the read phase is not overwritten. Anything but a positive integer stops the keeper at startup.
 - `ALERT_WEBHOOK_URL`, `ALERT_COOLDOWN_S`, `OPERATOR_MIN_XLM`: low-balance alert delivery and threshold.
 - `KEEPER_JOB_TIMEOUT_MS` (default `600000`, 10 minutes): a job still running after this long is abandoned, an error is logged and a `keeper_job_timeout` alert fires, so a stalled RPC or Vault connection cannot hold up every later job (liquidation included). The abandoned promise is ignored if it settles later. A non-numeric or non-positive value falls back to the default. A tick whose previous run of the same job is still queued or running is skipped and logged (`skipped, previous run still in progress`) rather than queued again.
+- `KEEPER_DRY_RUN` (default off): set to `true` to see what the jobs would do without doing it, e.g. when
+  checking new thresholds or cure windows, or against a copy of production data. Every job still reads the
+  chain and builds and simulates its transactions. Where it would sign and submit, it logs
+  `{ job, line, call, dryRun: true }` instead and counts the row as `skipped`. Nothing is signed or sent,
+  and nothing that depends on a submitted transaction is booked (no `leg2Tx`, liquidation row or margin call).
+  A liquidation stops at `credit_line.liquidate`, because the vault leg is only valid after it lands.
+  Reconciling a trade the chain already shows as `Unwound` or `Defaulted` still writes, since that reflects the
+  chain, not a submission. Signer config is still needed: the keeper's address is the source of every envelope.
+  A warning is logged at startup.
 - `KEEPER_SHUTDOWN_GRACE_MS` (default `60000`): milliseconds to wait for the in-flight job to finish after SIGTERM/SIGINT before closing the DB and exiting. The `stop_grace_period` in `deploy/docker-compose.prod.yml` is set to 70 s to comfortably exceed this default.
 
 ## Source map

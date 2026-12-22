@@ -30,6 +30,8 @@ script runs. Stop the stack first.
 ## Every redeploy abandons the last one
 
 `scripts/deploy.sh` regenerates every role key, so the previous deployment can no longer be administered.
+It therefore refuses to run while any of those identities or `.env.<network>-deploy` exists, and lists them;
+`--force` goes ahead after backing up the old keys and deploy file (see `scripts/README.md`).
 Use a fresh database for each deployment:
 
 ```

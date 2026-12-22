@@ -13,7 +13,7 @@ import { schema, type Database } from "@ballast/db";
 import type { CreditLineClient } from "@ballast/contract-clients";
 import type { KmsSigner } from "@ballast/operator-signing";
 import { signAndSubmit, type NetworkSubmissionConfig } from "./submit.js";
-import { emptyResult, type JobResult } from "./types.js";
+import { emptyResult, recordRowError, type JobResult } from "./types.js";
 
 export async function runInterestAccrualJob(
   db: Database,
@@ -36,10 +36,10 @@ export async function runInterestAccrualJob(
       // `poke` is permissionless on-chain, but the envelope's source account has to be the
       // account that signs it — the keeper operator key here.
       const unsignedXdr = await creditLineClient.poke(BigInt(line.contractLineId), signer.publicKey());
-      await signAndSubmit(signer, unsignedXdr, network);
+      await signAndSubmit(signer, unsignedXdr, network, { job: "interest-accrual", line: line.id, call: "poke" });
       result.processed++;
     } catch (err) {
-      result.errors.push({ id: line.id, message: err instanceof Error ? err.message : String(err) });
+      recordRowError(result, line.id, err);
     }
   }
 

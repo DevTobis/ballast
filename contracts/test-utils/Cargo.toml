@@ -1,0 +1,10 @@
+[package]
+name = "ballast-test-utils"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+ballast-common = { workspace = true }

@@ -28,6 +28,80 @@ Once the network has accepted the payment the answer is always `200` with its ha
 has been paid. `booked: false` means recording it failed: the row is left `bookkeeping_pending`, a
 `payout_unbooked` alert fires, and the repair below books it. Callers must not retry on `booked: false`.
 
+## Memo rules
+
+The request carries only the memo string; there is no memo-type field. The service infers the type
+from the string's shape (`src/hop.ts`, `checkPolicy` and `buildMemo`), so the caller has to make
+sure the shape it sends produces the type the anchor asked for:
+
+| memo string | sent as | limit |
+|---|---|---|
+| all digits (`^[0-9]+$`) | `MEMO_ID` | value at most `18446744073709551615` (the largest uint64) |
+| anything else | `MEMO_TEXT` | at most 28 **bytes** of UTF-8 |
+
+Two traps follow from inferring the type:
+
+- **Leading zeros are lost.** `"0088221199"` is all digits, so it is sent as the `MEMO_ID` number
+  `88221199`. If the anchor matches the memo as an exact string, or issued the zeros as part of a
+  text memo, the deposit will not be recognised. There is no way to send an all-digit text memo
+  through this endpoint: any all-digit string becomes a `MEMO_ID`. Do not forward such a payout;
+  resolve it with the anchor first.
+- **Bytes, not characters, for text.** The 28-byte cap is Stellar's `MEMO_TEXT` limit, measured
+  with `Buffer.byteLength`, so non-ASCII characters count for more than one: fifteen `é` characters
+  are 30 bytes and are refused, even though they are only fifteen characters.
+
+That is also why the numbers in the endpoint table differ. The request schema (`src/index.ts`)
+accepts a memo of 1-64 characters; that is only an outer bound on the JSON body, not a promise the
+memo can be sent. The policy then applies the real Stellar limits above. So an empty memo or one
+over 64 characters fails schema validation with `400`, while a 29-64 character text memo, a text
+memo over 28 bytes, or a digit string above the uint64 maximum passes the schema and is refused by
+policy with `403` (`text memo is longer than 28 bytes` / `numeric memo does not fit a MEMO_ID`).
+Callers should validate against the policy limits, not the schema's 64.
+
+### Getting the memo from the anchor
+
+Anchors specify the memo type per deposit (SEP-6 / SEP-24): the deposit instructions and the
+transaction record carry the memo value together with its type (`deposit_memo` /
+`deposit_memo_type`). Take both from that response for the specific deposit being paid — never
+invent a memo, reuse one from another deposit, or guess the type from how the value looks. Then
+check the pair against the inference rule before calling this endpoint:
+
+- type `id`: pass the digits as the `memo` string. Confirm the value has no leading zeros the
+  anchor depends on and fits the uint64 maximum above.
+- type `text`: pass the string as-is, provided it is at most 28 UTF-8 bytes and is **not** all
+  digits (an all-digit text memo would be sent as `MEMO_ID` instead — see the trap above).
+- any other type (for example `hash`): this service cannot send it. Do not approximate it as text;
+  the payout needs a different route.
+
+Example payloads (the memo values are the ones covered in `src/hop.test.ts`: `customer-ref-123`
+is attached as `Memo.text`, `88221199` as `Memo.id`). The hash, addresses and amount are
+placeholders — use the real first-leg hash, the anchor account from the deposit instructions, and
+an approved destination/issuer pair:
+
+Text memo:
+
+```json
+{
+  "fromContractPayoutTxHash": "<64-hex hash of the first leg>",
+  "toAnchorAccount": "G...anchor account...",
+  "amount": "10000000",
+  "memo": "customer-ref-123",
+  "usdcAssetAddress": "G...USDC issuer..."
+}
+```
+
+Id memo:
+
+```json
+{
+  "fromContractPayoutTxHash": "<64-hex hash of the first leg>",
+  "toAnchorAccount": "G...anchor account...",
+  "amount": "10000000",
+  "memo": "88221199",
+  "usdcAssetAddress": "G...USDC issuer..."
+}
+```
+
 ## Security
 
 - Every request needs `x-internal-token` equal to `INTERNAL_API_TOKEN` (at least 32 characters, compared
@@ -36,7 +110,8 @@ has been paid. `booked: false` means recording it failed: the row is left `bookk
 - The caller does not decide where money goes. A payout is refused unless the destination is in
   `PAYOUT_HOP_ALLOWED_DESTINATIONS`, the asset is `PAYOUT_HOP_USDC_ISSUER`'s USDC, the amount is positive
   and at most `PAYOUT_HOP_MAX_AMOUNT` whole USDC (default 5000), and the memo fits. Startup fails if the
-  issuer or destination list is missing or contains an invalid G-address.
+  issuer or destination list is missing or contains an invalid G-address, or if `PAYOUT_HOP_MAX_AMOUNT`
+  is set but is not a positive whole number.
 - The first leg must have landed. Before anything is claimed, `RpcFirstLegVerifier` (`src/firstLeg.ts`)
   fetches the hash with RPC `getTransaction` and requires status `SUCCESS` and at least `amount` of
   `PAYOUT_HOP_USDC_ISSUER`'s USDC paid to the operator account, counted from classic `payment` operations
