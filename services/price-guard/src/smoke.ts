@@ -24,7 +24,8 @@
  *
  * Exit Codes:
  *   0                      Success: every queried source answered successfully (or single target evaluated in --json mode).
- *   1                      Failure: one or more sources failed, invalid arguments, or --json called with !== 1 target.
+ *   1                      Failure: one or more sources failed, an issuer NAV read as zero (divergence
+ *                          prints "n/a (zero NAV)"), invalid arguments, or --json called with !== 1 target.
  *
  * Environment:
  *   STELLAR_RPC_URL             Soroban RPC endpoint (e.g. mainnet RPC) for simulating RedStone reads.
@@ -55,6 +56,7 @@
  */
 import { scaledToDecimalString } from "./scaled.js";
 import { getIndependentFeedAdapter, getIssuerNavAdapter } from "./adapters/registry.js";
+import { divergenceBps } from "./divergence.js";
 
 const json = process.argv.includes("--json");
 const targets = process.argv.slice(2).filter((a) => a !== "--json").map((arg) => {
@@ -106,8 +108,14 @@ for (const { code, issuerCode } of targets) {
   }
 
   if (readings.issuer && readings.feed) {
-    const diff = readings.issuer.value > readings.feed.value ? readings.issuer.value - readings.feed.value : readings.feed.value - readings.issuer.value;
-    console.log(`  divergence   ${Number((diff * 10_000n) / readings.issuer.value)} bps`);
+    const bps = divergenceBps(readings.issuer.value, readings.feed.value);
+    if (Number.isFinite(bps)) {
+      console.log(`  divergence   ${bps} bps`);
+    } else {
+      // A zero NAV is what a smoke run exists to catch: flag it and move on to the next target.
+      failed = true;
+      console.log("  divergence   n/a (zero NAV)");
+    }
   }
 }
 process.exit(failed ? 1 : 0);

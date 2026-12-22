@@ -1,5 +1,5 @@
 {
-  "id": "17779d25-305d-428c-8f9a-b7ca989823d5",
+  "id": "8732ebad-d861-4e1f-857d-5b8c0e3d8a65",
   "prevId": "95bccb06-c11a-4b49-903f-fa8f8bce322b",
   "version": "7",
   "dialect": "postgresql",
@@ -1410,6 +1410,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'trade'"
         },
         "status": {
           "name": "status",

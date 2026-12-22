@@ -1,0 +1,51 @@
+# Checked weekly by .github/workflows/security.yml. Run locally with `cargo deny check`.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "warn"
+unmaintained = "workspace"
+unsound = "workspace"
+# Acknowledged advisories. Keep .cargo/audit.toml in step: `cargo audit` does not read this file.
+ignore = [
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint timing: only in soroban-env-host (tests and simulation), not in the deployed wasm; pinned upstream" },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 arithmetic: only in soroban-env-host (tests and simulation), not in the deployed wasm; pinned upstream" },
+  { id = "RUSTSEC-2026-0649", reason = "serde_json RawValue: the contracts parse no JSON; review by 2027-03, fixed in 1.0.157" },
+  { id = "RUSTSEC-2026-0650", reason = "serde_json stack overflow on untrusted input: the contracts parse no JSON; review by 2027-03, fixed in 1.0.157" },
+  { id = "RUSTSEC-2026-0659", reason = "serde_json bool map keys: the contracts parse no JSON; review by 2027-03, fixed in 1.0.156" },
+]
+
+[licenses]
+version = 2
+# The repository is MIT. Only permissive licences that can ship inside an MIT project are allowed.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[licenses.private]
+# The workspace crates are never published.
+ignore = true
+
+[bans]
+# Duplicate versions come from soroban-sdk's own tree, so they warn instead of failing.
+multiple-versions = "warn"
+wildcards = "allow"
+# The contracts are no_std wasm. None of them may depend on a crate that needs a host runtime.
+deny = [
+  { crate = "tokio", reason = "needs std; contracts must stay no_std" },
+  { crate = "async-std", reason = "needs std; contracts must stay no_std" },
+  { crate = "reqwest", reason = "needs std and a network; contracts must stay no_std" },
+  { crate = "hyper", reason = "needs std and a network; contracts must stay no_std" },
+  { crate = "openssl-sys", reason = "native library; cannot build for wasm" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
