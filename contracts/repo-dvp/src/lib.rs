@@ -51,8 +51,24 @@
 //! ceilings (tracked per borrower in contract storage, added on settle, released on
 //! `unwind`/`default_close`), with the allowance expiry never shortened below what an
 //! earlier-settled trade still needs. A non-borrower `unwind` consumes its own trade's share of
-//! that sum via `transfer_from`; a defaulted trade's unconsumed share stays in the live
-//! allowance only until the next settle re-approves the accurate sum or the allowance expires.
+//! that sum via `transfer_from`.
+//!
+//! What is left of that allowance when a trade closes depends on who signed the closing call
+//! (#843):
+//!
+//! - A **borrower-signed `unwind`** shrinks the live allowance to the sum still owed on the
+//!   borrower's other settled trades, so it is zero when this was the last one. The borrower signs
+//!   the call, so this contract may `approve` on their behalf, as `accept_and_settle` does.
+//! - A **lender or keeper `unwind`** spends only what the trade owed, and the borrower did not
+//!   sign, so whatever the ceiling exceeded that by stays in the live allowance.
+//! - **`default_close` and `default_at_maturity`** are signed by the keeper or the lender, so the
+//!   defaulted trade's whole share stays in the live allowance.
+//!
+//! In the last two cases the leftover can only be spent by `unwind` of a `Settled` trade, which is
+//! why it is not an immediate loss, and it ends when the next settle re-approves the accurate sum,
+//! when the borrower unwinds a trade themselves, or when the allowance expires (at most about a
+//! week past maturity). The borrower can also clear it at any time with `approve` on the USDC
+//! token.
 //!
 //! **Margin default path (PRD §5 Phase 3 "Fail path"):**
 //! If the cash borrower has not cured an outstanding margin call by `cure_deadline`, the trade
@@ -272,6 +288,7 @@ pub struct RepoMarginView {
     pub ltv_bps: u32,
     pub state: MarginState,
     pub price_ok: bool,
+    pub settled: bool,
 }
 
 /// A configuration change queued by `queue_asset_config`, applied by `execute_asset_config` once
@@ -468,6 +485,15 @@ fn require_admin_is(env: &Env, admin: &Address) {
     assert_eq!(&stored_admin, admin, "repo-dvp: admin argument mismatch");
 }
 
+/// Authenticates the stored keeper and checks it is the address the caller named, like
+/// `require_admin_is` does for the admin. Without the comparison the `keeper` argument carried no
+/// meaning: any address could be passed as long as it also signed, and a client could not rely on
+/// what a transaction said (#844).
+fn require_keeper_is(env: &Env, keeper: &Address) {
+    let stored_keeper = access::require_keeper(env);
+    assert_eq!(&stored_keeper, keeper, "repo-dvp: keeper argument mismatch");
+}
+
 /// Principal plus interest over the trade's fixed term, i.e. exactly what `unwind` moves.
 fn total_due(trade: &RepoTrade, settled_at: u64) -> i128 {
     let term_seconds = trade.maturity_at.saturating_sub(settled_at);
@@ -544,6 +570,31 @@ fn release_borrower_due(env: &Env, trade: &RepoTrade) {
     let remaining = (read_borrower_due(env, &trade.cash_borrower) - ceiling).max(0);
     let expiry = read_borrower_due_expiry(env, &trade.cash_borrower);
     write_borrower_due(env, &trade.cash_borrower, remaining, expiry);
+}
+
+/// After the borrower closed a trade by signing `unwind`, cuts the borrower's live USDC allowance
+/// to the leg-2 sum still owed on their other settled trades (zero if none), so the ceiling that
+/// covered this trade does not stay spendable for up to a week (#843).
+///
+/// Only the borrower's own signature allows this, which is why `unwind` by the lender or keeper
+/// and both default paths leave the allowance as it is. The `approve` is a nested call the
+/// borrower authorizes, so its arguments must come out the same when the transaction is simulated
+/// and when it executes: the amount is the tracked sum and the expiry is the one recorded at
+/// settlement, never one computed from the current ledger.
+///
+/// An allowance that has already expired is worth zero, and the token refuses to approve a
+/// positive amount that expires in the past, so it is left alone; otherwise a borrower with a
+/// stale record could not unwind at all.
+fn shrink_leg2_allowance(env: &Env, usdc_client: &token::Client, borrower: &Address, expiry: u32) {
+    if expiry < env.ledger().sequence() {
+        return;
+    }
+    usdc_client.approve(
+        borrower,
+        &env.current_contract_address(),
+        &read_borrower_due(env, borrower),
+        &expiry,
+    );
 }
 
 fn allowance_expiry(env: &Env, seconds_ahead: u64, grace_ledgers: u32) -> u32 {
@@ -970,6 +1021,10 @@ impl RepoDvp {
     ) -> u64 {
         cash_lender.require_auth();
         ttl::extend_instance(&env);
+        pause::require_not_paused(&env, &PauseScope::Repos);
+        if cash_lender == cash_borrower {
+            panic!("repo-dvp: cash_lender and cash_borrower must differ");
+        }
         require_asset_enabled(&env, &asset);
         if units <= 0 {
             panic!("repo-dvp: units must be positive");
@@ -1127,6 +1182,14 @@ impl RepoDvp {
             trade.maturity_at.saturating_sub(now) <= config.max_term_seconds,
             "repo-dvp: term exceeds asset max_term_seconds"
         );
+        // PRD invariant 2: no repos on a bad price. Settling opens the position, so it needs an
+        // `Ok` price, the same rule `ExitDesk::exit` applies. Only new risk is gated here: the
+        // risk-reducing paths (`unwind`, `call_margin`, `default_close`) get no such check, so a
+        // bad price can never trap a borrower in an open repo.
+        let guarded = PriceGuardClient::new(&env, &config.price_guard).guarded_price(&trade.asset);
+        if !guarded.is_usable_for_new_risk() {
+            panic!("repo-dvp: price is not Ok, refusing to settle");
+        }
 
         let asset_client = token::Client::new(&env, &trade.asset);
         asset_client.transfer(
@@ -1211,6 +1274,8 @@ impl RepoDvp {
         let total_due = total_due(&trade, settled_at);
 
         let usdc_client = token::Client::new(&env, &read_usdc(&env));
+        // Read before `release_borrower_due`, which forgets the expiry once nothing is owed.
+        let leg2_expiry = read_borrower_due_expiry(&env, &trade.cash_borrower);
         if caller == trade.cash_borrower {
             usdc_client.transfer(
                 &trade.cash_borrower,
@@ -1238,6 +1303,9 @@ impl RepoDvp {
         trade.status = RepoStatus::Unwound;
         write_trade(&env, &trade);
         release_borrower_due(&env, &trade);
+        if caller == trade.cash_borrower {
+            shrink_leg2_allowance(&env, &usdc_client, &trade.cash_borrower, leg2_expiry);
+        }
 
         env.events()
             .publish((symbol_short!("unwind"), id), total_due);
@@ -1255,8 +1323,7 @@ impl RepoDvp {
     ///
     /// Does not notify anyone off-chain — that is the `margin-monitor` service's job (PRD §6.5).
     pub fn call_margin(env: Env, keeper: Address, id: u64) {
-        access::require_keeper(&env);
-        keeper.require_auth();
+        require_keeper_is(&env, &keeper);
         ttl::extend_instance(&env);
 
         let mut trade = read_trade(&env, id);
@@ -1265,10 +1332,11 @@ impl RepoDvp {
         }
 
         let config = read_asset_config(&env, &trade.asset);
-        let (exposure, collateral_value, state, _price) = evaluate_margin(&env, &trade, &config)
+        let (exposure, collateral_value, state, price) = evaluate_margin(&env, &trade, &config)
             .expect("repo-dvp: price is not Ok, cannot evaluate margin");
 
         let now = env.ledger().timestamp();
+        let ltv_bps = risk::ltv_bps(exposure, collateral_value);
         if matches!(state, MarginState::MarginCall | MarginState::Liquidation) {
             // The collateral value needed to bring the LTV back down to exactly the
             // margin-call threshold, minus what's actually there. This is guaranteed
@@ -1285,12 +1353,24 @@ impl RepoDvp {
                 trade.cure_deadline = Some(now + cure_grace(&env));
             }
             write_trade(&env, &trade);
-            env.events()
-                .publish((symbol_short!("mcall"), id), trade.margin_call_amount);
+            let cure_deadline = trade
+                .cure_deadline
+                .expect("repo-dvp: open margin call has no cure deadline");
+            env.events().publish(
+                (symbol_short!("mcall"), id),
+                (
+                    trade.margin_call_amount,
+                    exposure,
+                    ltv_bps,
+                    price,
+                    cure_deadline,
+                ),
+            );
         } else if trade.pending_margin_call {
             clear_margin_call(&mut trade);
             write_trade(&env, &trade);
-            env.events().publish((symbol_short!("cured"), id), 0i128);
+            env.events()
+                .publish((symbol_short!("cured"), id), (exposure, ltv_bps, price));
         }
     }
 
@@ -1400,8 +1480,7 @@ impl RepoDvp {
     /// to the borrower. If the collateral is worth less than the exposure the lender takes all of
     /// it and bears the shortfall.
     pub fn default_close(env: Env, keeper: Address, id: u64) {
-        access::require_keeper(&env);
-        keeper.require_auth();
+        require_keeper_is(&env, &keeper);
         ttl::extend_instance(&env);
 
         let mut trade = read_trade(&env, id);
@@ -1539,10 +1618,35 @@ impl RepoDvp {
     }
 
     /// Pure read: where the trade's margin stands right now. Changes nothing.
+    /// Returns a zeroed `Healthy` view with `settled: false` for non-`Settled` trades,
+    /// and `price_ok: false` if the asset has no `AssetConfig` or no usable price.
     pub fn margin_view(env: Env, id: u64) -> RepoMarginView {
         ttl::extend_instance(&env);
         let trade = read_trade(&env, id);
-        let config = read_asset_config(&env, &trade.asset);
+        if trade.status != RepoStatus::Settled {
+            return RepoMarginView {
+                exposure: 0,
+                collateral_value: 0,
+                ltv_bps: 0,
+                state: MarginState::Healthy,
+                price_ok: false,
+                settled: false,
+            };
+        }
+        let Some(config): Option<RepoAssetConfig> = env
+            .storage()
+            .instance()
+            .get(&DataKey::AssetConfig(trade.asset.clone()))
+        else {
+            return RepoMarginView {
+                exposure: 0,
+                collateral_value: 0,
+                ltv_bps: 0,
+                state: MarginState::Healthy,
+                price_ok: false,
+                settled: true,
+            };
+        };
         match evaluate_margin(&env, &trade, &config) {
             Some((exposure, collateral_value, state, _)) => RepoMarginView {
                 exposure,
@@ -1550,6 +1654,7 @@ impl RepoDvp {
                 ltv_bps: risk::ltv_bps(exposure, collateral_value),
                 state,
                 price_ok: true,
+                settled: true,
             },
             None => RepoMarginView {
                 exposure: 0,
@@ -1557,6 +1662,7 @@ impl RepoDvp {
                 ltv_bps: 0,
                 state: MarginState::Healthy,
                 price_ok: false,
+                settled: true,
             },
         }
     }

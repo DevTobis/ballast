@@ -207,6 +207,7 @@ name = "ballast-exit-desk"
 version = "0.1.0"
 dependencies = [
  "ballast-common",
+ "ballast-test-utils",
  "soroban-sdk",
 ]
 
@@ -248,6 +249,15 @@ dependencies = [
 
 [[package]]
 name = "ballast-repo-dvp"
+version = "0.1.0"
+dependencies = [
+ "ballast-common",
+ "ballast-test-utils",
+ "soroban-sdk",
+]
+
+[[package]]
+name = "ballast-test-utils"
 version = "0.1.0"
 dependencies = [
  "ballast-common",

@@ -11,7 +11,9 @@
  */
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { TransactionRejectedError } from "@ballast/contract-clients";
 import type { Database } from "@ballast/db";
+import { createLogger } from "@ballast/observability";
 import type { ChainGateway } from "../chain.js";
 import type { ContractClients } from "../contract-clients.js";
 import { findIntent, settleIntent } from "../intents.js";
@@ -21,12 +23,18 @@ const submitSchema = z.object({ signedXdr: z.string().min(1) });
 const POLL_INTERVAL_MS = 1000;
 const POLL_ATTEMPTS = 45;
 
+/** What a caller is told about a failed settle attempt; the recorded exception stays server-side. */
+const SETTLE_ERROR = "the last settlement attempt failed; it will be retried";
+
 export function registerTxRoutes(
   app: FastifyInstance,
   db: Database,
   chain: ChainGateway,
   contracts: ContractClients,
 ): void {
+  // Fastify's own logger is off (`logger: false`), so `request.log` would drop what is written here.
+  const log = createLogger("api");
+
   app.post("/v1/tx/submit", async (request, reply) => {
     const parsed = submitSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "signedXdr is required" });
@@ -49,7 +57,11 @@ export function registerTxRoutes(
     try {
       await chain.send(parsed.data.signedXdr);
     } catch (err) {
-      return reply.code(502).send({ error: err instanceof Error ? err.message : "submission failed" });
+      // A transport error can name the RPC host, with any key in its URL, so it goes to the log and
+      // never to the caller. Only the network's own result code goes back.
+      log.error({ err, txHash }, "transaction submission failed");
+      const reason = err instanceof TransactionRejectedError ? err.resultCode : undefined;
+      return reply.code(502).send({ error: "submission failed", ...(reason ? { reason } : {}) });
     }
 
     for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
@@ -64,7 +76,7 @@ export function registerTxRoutes(
         // and the sweeper will settle it. Answering 5xx would make the wallet
         // user sign and submit again — and possibly double-act. Keep polling
         // and fall through to the honest 202 below.
-        request.log.error({ err, txHash }, "settle attempt failed; intent is still pending");
+        log.error({ err, txHash }, "settle attempt failed; intent is still pending");
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
     }
@@ -83,7 +95,7 @@ export function registerTxRoutes(
       refId: intent.refId,
       status: intent.status,
       ledger: intent.ledger,
-      ...(intent.error !== null && intent.error !== undefined ? { error: intent.error } : {}),
+      ...(intent.error !== null && intent.error !== undefined ? { error: SETTLE_ERROR } : {}),
       createdAt: intent.createdAt,
       settledAt: intent.settledAt,
     };

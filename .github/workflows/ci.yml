@@ -9,15 +9,23 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  # Pinned so builds are reproducible; bump deliberately.
+  RUST_TOOLCHAIN: 1.100.1
+
 jobs:
   typescript:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 10.22.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: pnpm
@@ -28,35 +36,164 @@ jobs:
 
   contracts:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: contracts
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: contracts
       - run: cargo test --workspace
 
   contract-wasm-size:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32v1-none
-      - uses: stellar/stellar-cli@v28.1.0
+      - uses: stellar/stellar-cli@c0f4d0da891bbf214c08b8c5035ae6db80e9a3bd # v28.1.0
+        with:
+          # The action derives the version from its ref, which is now a SHA. Keep in step with the pin.
+          version: 28.1.0
       - name: Build contracts and enforce the WASM size budget
         run: scripts/check-contract-wasm-size.sh
 
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Preinstalled on the runner image; printed so a finding can be matched to a version.
+      - run: shellcheck --version
+      # In a git pathspec `*` also matches `/`, so this covers subdirectories such as scripts/lib/.
+      - name: Lint scripts/**/*.sh
+        run: git ls-files -z 'scripts/*.sh' | xargs -0 shellcheck -x --severity=warning
+
   gates:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: No mock data or mock modes in shipped code
         run: scripts/check-no-mocks.sh
       - name: Shell scripts parse
-        run: for f in scripts/*.sh; do bash -n "$f"; done
+        run: git ls-files -z 'scripts/*.sh' | xargs -0 -n1 bash -n
       - name: Docker build context excludes env files and secrets
         run: scripts/check-docker-context.sh
+      - name: Compose files and Caddyfile are valid, with the expected services
+        run: scripts/check-deploy-config.sh
+
+  secret-scanning:
+    name: Secret scanning
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan commits for secrets
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          version=8.30.1
+          install_dir=$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXX")
+          trap 'rm -rf "$install_dir"' EXIT
+          archive="$install_dir/gitleaks_${version}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${archive##*/}" \
+            --output "$archive"
+          printf '%s  %s\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb "$archive" \
+            | sha256sum --check
+          tar -xzf "$archive" -C "$install_dir" gitleaks
+          gitleaks="$install_dir/gitleaks"
+
+          scan() {
+            "$gitleaks" git . --config .gitleaks.toml --gitleaks-ignore-path .gitleaksignore \
+              --redact=100 --ignore-gitleaks-allow --log-opts "$1"
+          }
+
+          verify_commit() {
+            if [[ -z "$1" || "$(git rev-parse --verify --quiet --end-of-options "$1^{commit}")" != "$1" ]]; then
+              echo "The event $2 commit is missing or invalid." >&2
+              exit 1
+            fi
+          }
+
+          if [[ "$(git rev-parse --is-shallow-repository)" != false ]]; then
+            echo "Secret scanning requires complete Git history." >&2
+            exit 1
+          fi
+          verify_commit "$HEAD_SHA" head
+          if [[ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]]; then
+            echo "The checkout differs from the event head commit." >&2
+            exit 1
+          fi
+          if [[ ! -f .gitleaks.toml || ! -f .gitleaksignore ]]; then
+            echo "The Gitleaks configuration or ignore file is missing." >&2
+            exit 1
+          fi
+
+          # Treat renames as additions so moving a fixture into source code is scanned.
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              verify_commit "$BASE_SHA" base
+              range="$BASE_SHA..$HEAD_SHA"
+              commit_count=$(git rev-list --count "$range")
+              if [[ "$commit_count" -eq 0 ]]; then
+                echo "The pull request event has an empty commit range." >&2
+                exit 1
+              fi
+              scan "--root --no-renames --remerge-diff $range"
+              # Git skips octopus merges in remerge-diff mode. Scan their first-parent patches.
+              octopus_merges=$(git rev-list --min-parents=3 "$range")
+              if [[ -n "$octopus_merges" ]]; then
+                scan "--no-walk --no-renames --diff-merges=first-parent ${octopus_merges//$'\n'/ }"
+              fi
+              ;;
+            push)
+              scan "--root --no-renames --diff-merges=first-parent $HEAD_SHA"
+              ;;
+            *)
+              echo "Unexpected event for secret scanning." >&2
+              exit 1
+              ;;
+          esac
+
+  service-image-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build service image
+        run: docker build --target service -t ballast-service .
+      - name: Smoke-test service image
+        run: scripts/test-image.sh ballast-service
+
+  script-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 10.22.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      # Only the root package: the shell tests need bats and nothing else from the workspace.
+      - run: pnpm install --frozen-lockfile --filter .
+      - run: pnpm test:scripts

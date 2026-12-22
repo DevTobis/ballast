@@ -1,10 +1,11 @@
+import { Account, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { signSessionToken } from "../session-token.js";
 import { schema, type Database } from "@ballast/db";
 import type { ChainGateway } from "../chain.js";
 import type { ApiConfig } from "../config.js";
 import type { ContractClients } from "../contract-clients.js";
-import { INTENT_EXPIRY_MARGIN_MS, INTENT_EXPIRY_MS, settleIntent, sweepPendingIntents } from "../intents.js";
+import { INTENT_EXPIRY_MARGIN_MS, INTENT_EXPIRY_MS, recordIntent, settleIntent, sweepPendingIntents } from "../intents.js";
 import { buildServer } from "../server.js";
 
 /**
@@ -19,6 +20,7 @@ function makeDb(rows: Map<unknown, unknown[]>, claimRows: unknown[] = [{}]) {
   const chain = (data: unknown[]): any => {
     const promise: any = Promise.resolve(data);
     promise.where = () => chain(data);
+    promise.orderBy = () => chain(data);
     promise.limit = () => chain(data);
     return promise;
   };
@@ -190,7 +192,7 @@ describe("sweepPendingIntents", () => {
 
     const tally = await sweepPendingIntents(db, chainWith({ status: "NOT_FOUND" }), noContracts);
 
-    expect(tally).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0 });
+    expect(tally).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0, remaining: 0 });
     expect(updated).toContainEqual({ table: schema.creditLine, set: { status: "failed" } });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(true);
   });
@@ -208,7 +210,7 @@ describe("sweepPendingIntents", () => {
 
     const tally = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 1 });
+    expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 1, remaining: 0 });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(false);
     expect(updated).not.toContainEqual({ table: schema.creditLine, set: { status: "failed" } });
   });
@@ -226,14 +228,14 @@ describe("sweepPendingIntents", () => {
 
     const first = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(first).toEqual({ settled: 0, failed: 0, expired: 0, errors: 1 });
+    expect(first).toEqual({ settled: 0, failed: 0, expired: 0, errors: 1, remaining: 0 });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(false);
     expect(updated).not.toContainEqual({ table: schema.creditLine, set: { status: "failed" } });
 
     linesDown = false;
     const second = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(second).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0 });
+    expect(second).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0, remaining: 0 });
   });
 
   it("rolls the expiry claim back when the book update fails, so a later sweep retries it", async () => {
@@ -259,13 +261,13 @@ describe("sweepPendingIntents", () => {
 
     const first = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(first).toEqual({ settled: 0, failed: 0, expired: 0, errors: 1 });
+    expect(first).toEqual({ settled: 0, failed: 0, expired: 0, errors: 1, remaining: 0 });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(false);
 
     linesDown = false;
     const second = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(second).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0 });
+    expect(second).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0, remaining: 0 });
     expect(updated).toContainEqual({ table: schema.creditLine, set: { status: "failed" } });
   });
 
@@ -274,7 +276,7 @@ describe("sweepPendingIntents", () => {
 
     const tally = await sweepPendingIntents(db, chainWith({ status: "NOT_FOUND" }), noContracts);
 
-    expect(tally).toEqual({ settled: 0, failed: 0, expired: 0, errors: 0 });
+    expect(tally).toEqual({ settled: 0, failed: 0, expired: 0, errors: 0, remaining: 0 });
     expect(updated).toHaveLength(0);
   });
 
@@ -287,7 +289,30 @@ describe("sweepPendingIntents", () => {
       noContracts,
     );
 
-    expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0 });
+    expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0, remaining: 0 });
+  });
+
+  it("bounds a single pass to 200 intents, caps concurrency at 5, and reports remaining backlog", async () => {
+    const intents = Array.from({ length: 500 }, (_, i) => intent({ txHash: `tx-${i}` }));
+    const { db } = makeDb(new Map([[schema.txIntent, intents]]));
+    let active = 0;
+    let maxActive = 0;
+    const chain = {
+      outcome: vi.fn(async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 1));
+        active--;
+        return { status: "SUCCESS", ledger: 5, returnValue: 1n };
+      }),
+    } as unknown as ChainGateway;
+
+    const tally = await sweepPendingIntents(db, chain, noContracts);
+
+    expect(tally).toEqual({ settled: 200, failed: 0, expired: 0, errors: 0, remaining: 300 });
+    expect(chain.outcome).toHaveBeenCalledTimes(200);
+    expect(maxActive).toBeLessThanOrEqual(5);
+    expect(maxActive).toBeGreaterThan(1);
   });
 
   it("expires a short-timeout envelope after expiresAt + margin even before INTENT_EXPIRY_MS", async () => {
@@ -301,7 +326,7 @@ describe("sweepPendingIntents", () => {
 
     const tally = await sweepPendingIntents(db, chainWith({ status: "NOT_FOUND" }), noContracts, now);
 
-    expect(tally).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0 });
+    expect(tally).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0, remaining: 0 });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(true);
   });
 
@@ -316,7 +341,7 @@ describe("sweepPendingIntents", () => {
 
     const tally = await sweepPendingIntents(db, chainWith({ status: "NOT_FOUND" }), noContracts, now);
 
-    expect(tally).toEqual({ settled: 0, failed: 0, expired: 0, errors: 0 });
+    expect(tally).toEqual({ settled: 0, failed: 0, expired: 0, errors: 0, remaining: 0 });
     expect(updated).toHaveLength(0);
   });
 });
@@ -371,5 +396,32 @@ describe("POST /v1/tx/submit", () => {
     expect(res.json()).toMatchObject({ txHash: "abc123", status: "settled", ledger: 321 });
     expect(chain.send).toHaveBeenCalledWith("signed");
     expect(updated).toContainEqual({ table: schema.creditLine, set: { contractLineId: "9", status: "open" } });
+  });
+});
+
+describe("recordIntent: expiry from the envelope", () => {
+  const build = (timeoutS: number) => {
+    const source = new Account(Keypair.random().publicKey(), "1");
+    return new TransactionBuilder(source, { fee: "100", networkPassphrase: Networks.TESTNET })
+      .addOperation(Operation.bumpSequence({ bumpTo: "5" }))
+      .setTimeout(timeoutS)
+      .build();
+  };
+  const record = async (xdr: string) => {
+    const rows: Array<{ expiresAt: Date | null }> = [];
+    const db = { insert: () => ({ values: async (row: { expiresAt: Date | null }) => void rows.push(row) }) };
+    const chain = { txHash: () => "hash" } as unknown as ChainGateway;
+    await recordIntent(db as unknown as Database, chain, { xdr, kind: "repo.top_up", refId: "r", partyId: "p" });
+    return rows[0].expiresAt;
+  };
+
+  it("stores the maxTime of a real transaction", async () => {
+    const tx = build(300);
+    expect(await record(tx.toXDR())).toEqual(new Date(Number(tx.timeBounds!.maxTime) * 1000));
+  });
+
+  it("stores null for an envelope with no maxTime or one it cannot read", async () => {
+    expect(await record(build(0).toXDR())).toBeNull();
+    expect(await record("not-xdr")).toBeNull();
   });
 });

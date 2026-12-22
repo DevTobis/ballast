@@ -4,8 +4,8 @@
  * when a route builds a transaction; `settleIntent` runs once the network has a final status for
  * it and applies that intent's effect to Postgres exactly once.
  */
-import { and, desc, eq, isNull } from "drizzle-orm";
-import { xdr as stellarXdr } from "@stellar/stellar-sdk";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
+import { Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 import { schema, type Database } from "@ballast/db";
 import { scaledToDecimalString } from "@ballast/domain-types";
 import { UNSIGNED_TX_TIMEOUT_S } from "@ballast/contract-clients";
@@ -51,25 +51,17 @@ export async function withTransaction<T>(db: Database, fn: (trx: Database) => Pr
   return fn(db);
 }
 
+/** How long past its `maxTime` an unseen envelope is kept, to allow for ledger close and RPC lag. */
 export const INTENT_EXPIRY_MARGIN_MS = 60_000;
 
+/** The envelope's `timeBounds.maxTime`, or null when it has none or cannot be read. */
 function parseEnvelopeExpiresAt(rawXdr: string): Date | null {
   try {
-    const env = stellarXdr.TransactionEnvelope.fromXDR(rawXdr, "base64") as unknown as {
-      switch(): { name: string };
-      v1(): { tx(): { cond(): { timeBounds(): { maxTime(): { toString(): string } } | undefined } } };
-      v0(): { tx(): { timeBounds(): { maxTime(): { toString(): string } } | undefined } };
-    };
-    const tb =
-      env.switch().name === "envelopeTypeTx"
-        ? env.v1().tx().cond().timeBounds()
-        : env.switch().name === "envelopeTypeTxV0"
-          ? env.v0().tx().timeBounds()
-          : undefined;
-    if (!tb) return null;
-    const maxTimeS = Number(tb.maxTime().toString());
-    if (!Number.isFinite(maxTimeS) || maxTimeS <= 0) return null;
-    return new Date(maxTimeS * 1000);
+    // The passphrase only matters for hashing and signing; reading the time bounds needs neither.
+    const tx = TransactionBuilder.fromXDR(rawXdr, Networks.TESTNET);
+    if (!("timeBounds" in tx)) return null;
+    const maxTimeS = Number(tx.timeBounds?.maxTime ?? 0);
+    return Number.isFinite(maxTimeS) && maxTimeS > 0 ? new Date(maxTimeS * 1000) : null;
   } catch {
     return null;
   }
@@ -413,61 +405,93 @@ export const INTENT_EXPIRY_MS = (UNSIGNED_TX_TIMEOUT_S + 120) * 1000;
  * ledger closed, a transaction the customer built and never signed. Without it those would leave
  * a `pending` line or pledge on the books forever.
  */
+export const SWEEP_BATCH_LIMIT = 200;
+export const SWEEP_CONCURRENCY = 5;
+
 export async function sweepPendingIntents(
   db: Database,
   chain: ChainGateway,
   contracts: ContractClients,
   now: number = Date.now(),
-): Promise<{ settled: number; failed: number; expired: number; errors: number }> {
-  const tally = { settled: 0, failed: 0, expired: 0, errors: 0 };
-  const pending = await db.select().from(schema.txIntent).where(eq(schema.txIntent.status, "pending"));
+  options: { batchSize?: number; concurrency?: number } = {},
+): Promise<{ settled: number; failed: number; expired: number; errors: number; remaining: number }> {
+  const batchSize = options.batchSize ?? SWEEP_BATCH_LIMIT;
+  const concurrency = Math.max(1, options.concurrency ?? SWEEP_CONCURRENCY);
+  const tally = { settled: 0, failed: 0, expired: 0, errors: 0, remaining: 0 };
 
-  for (const intent of pending) {
-    // One intent the RPC chokes on, or whose book update fails, must not stop the sweep reaching
-    // the others. It stays pending and is retried next sweep: a throw says nothing about whether
-    // the transaction landed, so only a NOT_FOUND answer on this pass can write it off. NOT_FOUND
-    // also covers a transaction older than the RPC's retention window, so a success that went
-    // unswept for that long is still expired here.
-    let status: SettleResult["status"] = "pending";
-    let notFound = false;
-    try {
-      ({ result: { status }, notFound } = await settle(db, chain, contracts, intent));
-    } catch {
-      tally.errors++;
-    }
+  const rows = await db
+    .select()
+    .from(schema.txIntent)
+    .where(eq(schema.txIntent.status, "pending"))
+    .orderBy(asc(schema.txIntent.createdAt))
+    .limit(batchSize);
 
-    if (status === "settled") tally.settled++;
-    else if (status === "failed") tally.failed++;
-    else if (
-      notFound &&
-      (intent.expiresAt
-        ? now > intent.expiresAt.getTime() + INTENT_EXPIRY_MARGIN_MS
-        : now - intent.createdAt.getTime() > INTENT_EXPIRY_MS)
-    ) {
-      // The claim and the book update share a transaction, as in `settle`: a crash between them
-      // would otherwise leave the intent `expired` with its line or pledge still `pending`, and
-      // no later sweep would revisit it.
-      const expire = async (txDb: Database): Promise<boolean> => {
-        const claimed = await txDb
-          .update(schema.txIntent)
-          .set({ status: "expired", settledAt: new Date(now) })
-          .where(and(eq(schema.txIntent.txHash, intent.txHash), eq(schema.txIntent.status, "pending")))
-          .returning();
-        if (claimed.length === 0) return false;
-        await applyFailure(txDb, intent);
-        return true;
-      };
-      try {
-        const wroteOff =
-          typeof db.transaction === "function"
-            ? await db.transaction(async (trx) => expire(trx as unknown as Database))
-            : await expire(db);
-        if (wroteOff) tally.expired++;
-      } catch {
-        // Rolled back: the intent is still pending and the next sweep tries again.
-        tally.errors++;
-      }
+  const batch = rows.slice(0, batchSize);
+  if (rows.length > batchSize) {
+    tally.remaining = rows.length - batch.length;
+  } else if (batch.length === batchSize) {
+    const [countRow] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(schema.txIntent)
+      .where(eq(schema.txIntent.status, "pending"));
+    const total = (countRow as { total?: unknown } | undefined)?.total;
+    if (typeof total === "number") {
+      tally.remaining = Math.max(0, total - batch.length);
     }
   }
+
+  let nextIdx = 0;
+  const worker = async () => {
+    while (nextIdx < batch.length) {
+      const intent = batch[nextIdx++];
+      // One intent the RPC chokes on, or whose book update fails, must not stop the sweep reaching
+      // the others. It stays pending and is retried next sweep: a throw says nothing about whether
+      // the transaction landed, so only a NOT_FOUND answer on this pass can write it off. NOT_FOUND
+      // also covers a transaction older than the RPC's retention window, so a success that went
+      // unswept for that long is still expired here.
+      let status: SettleResult["status"] = "pending";
+      let notFound = false;
+      try {
+        ({ result: { status }, notFound } = await settle(db, chain, contracts, intent));
+      } catch {
+        tally.errors++;
+      }
+
+      if (status === "settled") tally.settled++;
+      else if (status === "failed") tally.failed++;
+      else if (
+        notFound &&
+        (intent.expiresAt
+          ? now > intent.expiresAt.getTime() + INTENT_EXPIRY_MARGIN_MS
+          : now - intent.createdAt.getTime() > INTENT_EXPIRY_MS)
+      ) {
+        // The claim and the book update share a transaction, as in `settle`: a crash between them
+        // would otherwise leave the intent `expired` with its line or pledge still `pending`, and
+        // no later sweep would revisit it.
+        const expire = async (txDb: Database): Promise<boolean> => {
+          const claimed = await txDb
+            .update(schema.txIntent)
+            .set({ status: "expired", settledAt: new Date(now) })
+            .where(and(eq(schema.txIntent.txHash, intent.txHash), eq(schema.txIntent.status, "pending")))
+            .returning();
+          if (claimed.length === 0) return false;
+          await applyFailure(txDb, intent);
+          return true;
+        };
+        try {
+          const wroteOff =
+            typeof db.transaction === "function"
+              ? await db.transaction(async (trx) => expire(trx as unknown as Database))
+              : await expire(db);
+          if (wroteOff) tally.expired++;
+        } catch {
+          // Rolled back: the intent is still pending and the next sweep tries again.
+          tally.errors++;
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, batch.length) }, () => worker()));
   return tally;
 }

@@ -6,7 +6,7 @@
  * records that leg); this module does the *second* leg — operator G-account -> anchor G-account,
  * carrying whatever memo the anchor needs to route the deposit to the right customer.
  */
-import { Asset, Memo, Operation, TransactionBuilder, BASE_FEE, type Transaction } from "@stellar/stellar-sdk";
+import { Asset, Memo, Operation, TransactionBuilder, BASE_FEE, xdr, type Transaction } from "@stellar/stellar-sdk";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -51,8 +51,18 @@ export function loadPayoutPolicy(env: NodeJS.ProcessEnv = process.env): PayoutPo
   }
   const bad = destinations.find((a) => !StrKey.isValidEd25519PublicKey(a));
   if (bad) throw new Error(`payout-hop: "${bad}" in PAYOUT_HOP_ALLOWED_DESTINATIONS is not a G-address`);
-  const maxWhole = env.PAYOUT_HOP_MAX_AMOUNT ? BigInt(env.PAYOUT_HOP_MAX_AMOUNT) : DEFAULT_MAX_WHOLE_USDC;
-  return { allowedDestinations: new Set(destinations), usdcIssuer: issuer, maxAmount: maxWhole * UNIT };
+  return { allowedDestinations: new Set(destinations), usdcIssuer: issuer, maxAmount: loadMaxWhole(env) * UNIT };
+}
+
+/** The per-payout cap in whole USDC. Unset keeps the default. */
+function loadMaxWhole(env: NodeJS.ProcessEnv): bigint {
+  const raw = env.PAYOUT_HOP_MAX_AMOUNT;
+  if (raw === undefined) return DEFAULT_MAX_WHOLE_USDC;
+  const value = raw.trim();
+  if (!/^[1-9][0-9]*$/.test(value)) {
+    throw new Error(`payout-hop: PAYOUT_HOP_MAX_AMOUNT must be a positive whole number of USDC, got "${raw}"`);
+  }
+  return BigInt(value);
 }
 
 function checkPolicy(args: ForwardPayoutArgs, policy: PayoutPolicy): void {
@@ -92,16 +102,15 @@ export interface ForwardPayoutArgs {
   amount: bigint;
   memo: string;
   /**
-   * ASSUMPTION: the classic USDC asset's issuing G-account. Named to match the task spec, but a
-   * classic `Operation.payment` needs `Asset(code, issuerG)`, not the USDC Soroban Asset
-   * Contract's C-address — if the real caller only has the SAC's C-address on hand, resolve the
-   * issuer G-account from `network-config`/asset registry before calling this.
+   * The USDC issuer's G-address, not the SAC C-address. Must equal `PAYOUT_HOP_USDC_ISSUER`
+   * (`policy.usdcIssuer`); otherwise the payout is refused with 403.
    */
   usdcAssetAddress: string;
   /**
    * The `exit_quote` this payout fulfils, when the caller is the exit-execute flow. Optional
-   * because `payout-hop` also serves credit-line-draw payouts, which have no exit_quote — see the
-   * `exit_fill` row comment below for why this is a documented schema gap, not an oversight.
+   * because `payout-hop` also serves credit-line-draw payouts, which have no exit_quote — see
+   * the `exit_fill` comment in `bookPayout` for why this is a documented schema gap, not an
+   * oversight.
    */
   quoteId?: string;
 }
@@ -125,6 +134,31 @@ export interface PayoutBooking {
   quoteId: string | null;
   amount: bigint;
   memo: string;
+}
+
+/** `txBadSeq` -> `tx_bad_seq`, the spelling Horizon and the Stellar docs use for result codes. */
+function snakeCase(name: string): string {
+  return name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+}
+
+/**
+ * Decodes the RPC's `errorResult` to its result code, e.g. `tx_bad_seq`, or `tx_failed (op_no_trust)`
+ * when an operation failed. An XDR that does not parse is returned as is, so the cause is never lost.
+ */
+export function describeTransactionResult(errorResultXdr: string): string {
+  let result: xdr.TransactionResultResult;
+  try {
+    result = xdr.TransactionResult.fromXdr(errorResultXdr, "base64").result;
+  } catch {
+    return `undecodable ${errorResultXdr}`;
+  }
+  if (result.type !== "txFailed") return snakeCase(result.type);
+  const opCodes = result.results.map((op) => {
+    if (op.type !== "opInner") return snakeCase(op.type);
+    // `paymentNoTrust` under operation type `payment` -> `op_no_trust`.
+    return `op${snakeCase(op.tr.value.type.slice(op.tr.type.length))}`;
+  });
+  return `${snakeCase(result.type)} (${opCodes.join(", ")})`;
 }
 
 /**
@@ -205,9 +239,11 @@ export async function forwardPayout(
       )
       .setTimeout(30)
       .build();
-    ({ hash, status } = await signer.signAndSubmit(tx));
+    let errorResultXdr: string | undefined;
+    ({ hash, status, errorResultXdr } = await signer.signAndSubmit(tx));
     if (status === "ERROR") {
-      throw new Error(`payout-hop: anchor hop transaction submission failed (hash=${hash}, status=${status})`);
+      const result = errorResultXdr === undefined ? "" : `, result=${describeTransactionResult(errorResultXdr)}`;
+      throw new Error(`payout-hop: anchor hop transaction submission failed (hash=${hash}, status=${status}${result})`);
     }
   } catch (err) {
     await db

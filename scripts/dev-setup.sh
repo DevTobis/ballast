@@ -25,6 +25,9 @@ PG_PORT=${BALLAST_PG_PORT:-5432}
 
 log() { echo ">>> $*"; }
 
+log "Checking required tools"
+"$BASH" scripts/doctor.sh --for dev
+
 [[ -f "$DEPLOY_FILE" ]] || { echo "!!! $DEPLOY_FILE not found - run scripts/deploy.sh $NETWORK first" >&2; exit 1; }
 # shellcheck source=/dev/null
 source "$DEPLOY_FILE"

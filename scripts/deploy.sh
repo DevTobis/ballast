@@ -4,7 +4,7 @@
 # everything `e2e-smoke.sh` then exercises with real signed, submitted transactions.
 #
 # Usage:
-#   scripts/deploy.sh [network]
+#   scripts/deploy.sh [network] [--force]
 #
 # `network` is an optional positional argument naming any network the `stellar` CLI knows about
 # (e.g. `local` or `testnet`); it defaults to `local` when omitted. Output is written to
@@ -12,7 +12,15 @@
 # each network's deploy output is kept separate and e2e-smoke.sh (see its own `network` argument)
 # can pick the matching one back up.
 #
+# A redeploy abandons the previous one: every run regenerates the nine role identities, and the old
+# keys are the only way to administer the old contracts. So the script refuses to start, before it
+# changes anything, if any of those identities or `.env.<network>-deploy` already exists, and says
+# which. Pass `--force` (or set FORCE_REDEPLOY=1) to go ahead; it first moves the old deploy file to
+# `.env.<network>-deploy.<timestamp>.bak` and writes the old secret keys to
+# `.env.<network>-deploy.<timestamp>.keys.bak` (mode 0600). Both are ignored by git and Docker.
+#
 # Prerequisites:
+#   - the tools `scripts/doctor.sh --for deploy` checks for (this script runs it first)
 #   - For `local`: `stellar container start local` running (see README.md's "Local end-to-end
 #     run" section). For `testnet`: no local network needed, just the `stellar` CLI with network
 #     access - see scripts/README.md's "Testnet end-to-end run" section.
@@ -39,10 +47,100 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-NETWORK=${1:-local}
+NETWORK=local
+FORCE=0
+[[ "${FORCE_REDEPLOY:-}" == "1" ]] && FORCE=1
+network_given=0
+for arg in "$@"; do
+  case "$arg" in
+    --force) FORCE=1 ;;
+    -*)
+      echo "!!! unknown option: $arg (usage: scripts/deploy.sh [network] [--force])" >&2
+      exit 2
+      ;;
+    *)
+      if (( network_given )); then
+        echo "!!! more than one network given: $NETWORK and $arg" >&2
+        exit 2
+      fi
+      NETWORK=$arg
+      network_given=1
+      ;;
+  esac
+done
 OUT_FILE=".env.${NETWORK}-deploy"
 
+# The role identities this script creates. They live in the CLI's identity store by name alone, so
+# they are shared by every network.
+IDENTITIES=(admin pauser keeper price_publisher risk borrower lender rwa_issuer usdc_issuer)
+
 log() { echo ">>> $*"; }
+
+log "Checking required tools"
+"$BASH" scripts/doctor.sh --for deploy
+GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
+if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+  GIT_DIRTY=true
+else
+  GIT_DIRTY=false
+fi
+STELLAR_CLI_VERSION=$(stellar --version 2>/dev/null | head -n1 || echo "unknown")
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+  fi
+}
+
+# Refuse to replace a deployment's keys by accident. Runs before anything is built, generated or
+# written, so a refusal changes nothing.
+existing=()
+for name in "${IDENTITIES[@]}"; do
+  if stellar keys address "$name" >/dev/null 2>&1; then
+    existing+=("$name")
+  fi
+done
+if (( ${#existing[@]} > 0 )) || [[ -e "$OUT_FILE" ]]; then
+  if (( FORCE == 0 )); then
+    {
+      echo "!!! Refusing to redeploy: this would replace what already exists, and the old"
+      echo "!!! deployment could then no longer be administered (its keys would be gone)."
+      if (( ${#existing[@]} > 0 )); then
+        echo "!!! Identities that would be regenerated (shared by every network, not just $NETWORK):"
+        for name in "${existing[@]}"; do
+          echo "!!!   $name  $(stellar keys address "$name")"
+        done
+      fi
+      if [[ -e "$OUT_FILE" ]]; then
+        echo "!!! File that would be overwritten: $OUT_FILE"
+      fi
+      echo "!!! Nothing was changed. To go ahead anyway, run: scripts/deploy.sh $NETWORK --force"
+      echo "!!! (or set FORCE_REDEPLOY=1). The old keys and deploy file are backed up first."
+    } >&2
+    exit 1
+  fi
+
+  stamp=$(date +%Y%m%d-%H%M%S)
+  if (( ${#existing[@]} > 0 )); then
+    keys_backup="$OUT_FILE.$stamp.keys.bak"
+    (umask 077; : > "$keys_backup")
+    for name in "${existing[@]}"; do
+      # Assigned on its own line so a failed lookup stops the script before anything is replaced.
+      secret=$(stellar keys secret "$name")
+      printf '%s=%s\n' "$name" "$secret" >> "$keys_backup"
+    done
+    chmod 600 "$keys_backup"
+    echo ">>> --force: old secret keys saved to $keys_backup (mode 0600). Keep it safe."
+  fi
+  if [[ -e "$OUT_FILE" ]]; then
+    mv "$OUT_FILE" "$OUT_FILE.$stamp.bak"
+    echo ">>> --force: old deploy file moved to $OUT_FILE.$stamp.bak"
+  fi
+fi
 
 # Testnet RPC calls in this sandbox have shown intermittent transient TLS failures
 # ("BadRecordMac") unrelated to the contract logic itself - retry each `stellar` network call a
@@ -69,8 +167,16 @@ log "Building contracts"
   done
 )
 
+declare -A WASM_SHA256
+log "Contract wasm SHA-256 hashes (commit=${GIT_COMMIT}, dirty=${GIT_DIRTY}, stellar=${STELLAR_CLI_VERSION}):"
+for c in registry price-guard pledge-vault credit-line exit-desk repo-dvp; do
+  wasm="contracts/target/wasm32v1-none/release/ballast_${c//-/_}.wasm"
+  WASM_SHA256[$c]=$(sha256_file "$wasm")
+  log "  $c  ${WASM_SHA256[$c]}"
+done
+
 log "Generating and funding identities"
-for name in admin pauser keeper price_publisher risk borrower lender rwa_issuer usdc_issuer; do
+for name in "${IDENTITIES[@]}"; do
   retry stellar keys generate "$name" --network "$NETWORK" --fund --overwrite -q
 done
 
@@ -165,6 +271,15 @@ retry stellar contract invoke --id "${CID[credit-line]}" --source admin --networ
 cat > "$OUT_FILE" <<EOF
 # Generated by scripts/deploy.sh - source this before running e2e-smoke.sh
 NETWORK=$NETWORK
+GIT_COMMIT=$GIT_COMMIT
+GIT_DIRTY=$GIT_DIRTY
+STELLAR_CLI_VERSION="$STELLAR_CLI_VERSION"
+WASM_SHA256_REGISTRY=${WASM_SHA256[registry]}
+WASM_SHA256_PRICE_GUARD=${WASM_SHA256[price-guard]}
+WASM_SHA256_PLEDGE_VAULT=${WASM_SHA256[pledge-vault]}
+WASM_SHA256_CREDIT_LINE=${WASM_SHA256[credit-line]}
+WASM_SHA256_EXIT_DESK=${WASM_SHA256[exit-desk]}
+WASM_SHA256_REPO_DVP=${WASM_SHA256[repo-dvp]}
 ADMIN=$ADMIN
 PAUSER=$PAUSER
 KEEPER=$KEEPER
