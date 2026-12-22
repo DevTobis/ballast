@@ -20,6 +20,13 @@ export const TIMESTAMP_TOLERANCE_S = 300;
 export const NONCE_RETENTION_S = 2 * TIMESTAMP_TOLERANCE_S;
 const NONCE_FORMAT = /^[A-Za-z0-9_-]{16,64}$/;
 
+/** Requests signed with a key this close to expiry get a warning header. */
+export const EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function isExpired(expiresAt: Date | null | undefined, nowMs: number): boolean {
+  return !!expiresAt && expiresAt.getTime() <= nowMs;
+}
+
 export function newKeyId(): string {
   return `bk_${randomBytes(16).toString("hex")}`;
 }
@@ -47,14 +54,17 @@ export function signRequest(secret: string, args: Parameters<typeof canonicalReq
 export type ApiKeyFailure =
   | "unknown_key"
   | "revoked"
+  | "expired"
   | "bad_timestamp"
   | "stale_timestamp"
   | "bad_nonce"
   | "bad_signature"
   | "replayed";
 
+export type ApiKeyScope = "read" | "trade";
+
 export type ApiKeyResult =
-  | { ok: true; partyId: string; stellarAccount: string; keyId: string }
+  | { ok: true; partyId: string; stellarAccount: string; keyId: string; expiresAt: Date | null; scope: ApiKeyScope }
   | { ok: false; reason: ApiKeyFailure };
 
 export interface SignedRequest {
@@ -80,13 +90,14 @@ export async function verifyApiKeyRequest(
     .limit(1);
   if (!key) return { ok: false, reason: "unknown_key" };
   if (key.status !== "active") return { ok: false, reason: "revoked" };
+  if (isExpired(key.expiresAt, nowMs)) return { ok: false, reason: "expired" };
 
   if (typeof req.timestamp !== "string" || !/^\d+$/.test(req.timestamp)) return { ok: false, reason: "bad_timestamp" };
   if (Math.abs(nowMs / 1000 - Number(req.timestamp)) > TIMESTAMP_TOLERANCE_S) return { ok: false, reason: "stale_timestamp" };
   if (typeof req.nonce !== "string" || !NONCE_FORMAT.test(req.nonce)) return { ok: false, reason: "bad_nonce" };
 
   const expected = Buffer.from(
-    signRequest(decryptSecret(key.secretCiphertext, secretKey), {
+    signRequest(decryptSecret(key.secretCiphertext, secretKey, "API_KEY_SECRET_KEY"), {
       timestamp: req.timestamp,
       nonce: req.nonce,
       method: req.method,
@@ -110,7 +121,15 @@ export async function verifyApiKeyRequest(
     .update(schema.partyApiKey)
     .set({ lastUsedAt: new Date(nowMs) })
     .where(eq(schema.partyApiKey.id, key.id));
-  return { ok: true, partyId: key.partyId, stellarAccount: key.stellarAccount, keyId: key.keyId };
+  const scope: ApiKeyScope = key.scope === "read" ? "read" : "trade";
+  return {
+    ok: true,
+    partyId: key.partyId,
+    stellarAccount: key.stellarAccount,
+    keyId: key.keyId,
+    expiresAt: key.expiresAt ?? null,
+    scope,
+  };
 }
 
 export async function purgeExpiredNonces(db: Database, nowMs: number = Date.now()): Promise<void> {

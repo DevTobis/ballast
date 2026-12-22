@@ -4,13 +4,129 @@
 tokenized Treasuries as working capital.
 **Combines:** idea 1 (collateral rail), idea 3 (instant exit), idea 2 (intraday repo), idea 5
 (LATAM treasury, as the go-to-market).
-**Version:** 1.0 · 2026-09-16
-**Status:** Draft for build. Phase 0 (discovery) gates every later phase.
+**Version:** 1.1 · 2026-12-18 (first written 2026-09-16)
+**Status:** Draft for build, partly implemented on testnet. Phase 0 (discovery) gates every later phase.
+See [Implementation status](#implementation-status) for what exists today.
 **Evidence labels:**
 - **VERIFIED:** confirmed by the three deep-research runs of 2026-09-16 or the diligence of
   2026-09-09, with sources in §18.
 - **REASONED:** follows from verified facts, not checked directly.
 - **ASSUMPTION:** a guess to test in Phase 0.
+
+---
+
+## Implementation status
+
+As of **2026-12-18**, checked against the code in this repository. Nothing here is on mainnet: the
+contracts and services run on testnet against self-issued test tokens (`RWA1`, `TUSD`), see
+[`TESTNET_DEPLOYMENT.md`](TESTNET_DEPLOYMENT.md). The rest of this PRD is the original plan and is
+unchanged; where the two disagree, this section and [`ARCHITECTURE.md`](ARCHITECTURE.md) describe what
+the code does.
+
+| Status | Meaning |
+|---|---|
+| **Built** | Implemented and tested as the PRD describes it |
+| **Partial** | Part of it exists; the note says which part is missing |
+| **Diverged** | Built a different way from the PRD; the note says how |
+| **Not started** | No implementation, or only a type or enum variant with nothing behind it |
+
+### Phase 1: Collateral rail (§5)
+
+| Feature | Status | What the code does | Where |
+|---|---|---|---|
+| Asset onboarding | Partial | `Registry` stores the asset config (issuer, contract, standard, yield type, custody mode, redemption lag, haircut inputs) behind a 48h timelock, but no other contract reads it. Each contract takes its own `configure_asset`. Price sources are configured on `PriceGuard`, not in the registry entry | [`registry`](contracts/registry/src/lib.rs), [`common/src/asset.rs`](contracts/common/src/asset.rs) |
+| Pledge | Partial | Escrow mode holds the token in `PledgeVault`. Issuer-lien and custodian-lien modes only record a lien reference (`record_lien`); the issuer calls behind them (`lien-freeze`, `lien-release`) are written against issuer back-office APIs that have not been confirmed with any issuer | [`pledge-vault`](contracts/pledge-vault/src/lib.rs), [`issuer-gateway`](services/issuer-gateway/README.md) |
+| Credit line | Built | `open`, `fund`, `draw`, `repay`, `close`, `withdraw_undrawn`; a draw is limited by collateral value after the haircut | [`credit-line`](contracts/credit-line/src/lib.rs) |
+| Interest | Built | A fixed `rate_bps` per line accrues over the seconds elapsed between ledger timestamps (not per ledger), and is booked at each draw and repay. Interest goes to the lender (`withdraw_interest`); a separate platform fee goes to a treasury (`claim_fee`) | [`credit-line`](contracts/credit-line/src/lib.rs) |
+| Yield pass-through | Partial | Accumulating NAV works, because it only raises the guarded price. `YieldType::Distributing` is a stored value only: nothing credits distributed shares to a position | [`common/src/asset.rs`](contracts/common/src/asset.rs) |
+| Margin: bands | Built | Healthy, Warning, MarginCall, Liquidation from per-line thresholds; `poke` records state changes | [`common/src/margin.rs`](contracts/common/src/margin.rs) |
+| Margin: webhooks | Built | `margin.state_changed`, `margin.call_issued`, `margin.cured`, `liquidation.started`, signed and retried | [`api/src/webhooks`](services/api/src/webhooks/outbox.ts) |
+| Margin: email | Not started | No email is sent anywhere in the repo | – |
+| Top-up and cure | Built | The borrower pledges more or repays. The cure window is set per line at `open` (`cureWindowS`, at least one hour); there is no 24h default | [`credit-line`](contracts/credit-line/src/lib.rs) |
+| Liquidation | Partial | Only the transfer route works: the keeper arms the breach, waits for a later ledger, calls `CreditLine.liquidate`, then `PledgeVault.liquidate` sends the collateral to the lender. `Redeem` and `Rfq` exist in `LiquidationRoute` and are only copied into the `liquidation_started` event. No Octarine or other RFQ code exists, and issuer redemption (`issuer-gateway` `redeem`) is not called from liquidation | [`keeper cureExpiry`](services/keeper/src/jobs/cureExpiry.ts) |
+| Price Guard v1 | Diverged | Median, deviation band and staleness checks are built (see §6.4 below). The issuer's NAV is not signed by the issuer: Ballast's publisher signs what it read from the issuer's API | [`price-guard`](contracts/price-guard/src/lib.rs), [`ARCHITECTURE.md`](ARCHITECTURE.md) |
+| Consoles | Built | Borrower: lines, headroom, draw, repay, pledge. Lender: exposure, margin status | [`apps/console`](apps/console/src/pages) |
+| Pause | Built | A pauser can set `Draws` (and other scopes) without the timelock. Repayment is never gated, and liquidation is not behind the pause | [`common/src/pause.rs`](contracts/common/src/pause.rs) |
+| "Done when": mainnet drawn and repaid 10 times, a cure drill, a liquidation drill | Not started | Testnet only; the mainnet figures are not met. See `scripts/e2e-liquidation.sh` for the testnet liquidation drill | [`scripts`](scripts) |
+
+### Phase 2: Instant exit (§5)
+
+| Feature | Status | What the code does | Where |
+|---|---|---|---|
+| Exit quote | Built | Guarded price minus `spread_bps`; a quote is good for 60 seconds | [`exit-desk`](contracts/exit-desk/src/lib.rs) |
+| Funding | Partial | The desk holds a USDC float that an admin or keeper tops up with `fund`. There is no credit line from a Phase 1 lender secured by the RWA the desk takes in | [`exit-desk`](contracts/exit-desk/src/lib.rs) |
+| Settlement | Built | `exit` swaps RWA for USDC atomically and pays any `to` address | [`exit-desk`](contracts/exit-desk/src/lib.rs) |
+| Anchor payout hop | Partial | `services/payout-hop` sends the memo payment from the operator account, but nothing calls it: the exit flow does not use it and a real forward has not been run on a network | [`payout-hop`](services/payout-hop/README.md) |
+| Desk rebalancing | Not started | There is no job that redeems accumulated RWA or repays a facility; an admin can `withdraw` by hand | – |
+| Limits | Built | Per-holder daily cap, desk daily cap and desk inventory cap, per asset | [`exit-desk`](contracts/exit-desk/src/lib.rs) |
+| Eligibility | Built | Enforced by the asset's own transfer authorization: an unauthorised holder's transfer reverts | [`exit-desk`](contracts/exit-desk/src/lib.rs) |
+| "Done when": $1M cumulative, median under 10 seconds | Not started | Not measured; testnet only | – |
+
+### Phase 3: Intraday and term repo (§5)
+
+| Feature | Status | What the code does | Where |
+|---|---|---|---|
+| Trade types | Partial | `Intraday`, `Overnight`, `Open` and `Term` (up to 30 days) are accepted, each with a maximum term. An open repo has a fixed unwind date: calling one early is not implemented | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
+| Leg 1 | Built | `accept_and_settle` moves the RWA and the USDC in one transaction | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
+| Leg 2 | Built | `unwind` can be called by either party or the keeper at maturity; the keeper has a job for it | [`repoUnwind`](services/keeper/src/jobs/repoUnwind.ts) |
+| Margin | Partial | Same bands as Phase 1, `call_margin`, and `top_up` with extra RWA. Variation margin in USDC is not implemented | [`repo-dvp`](contracts/repo-dvp/src/lib.rs), [`repoMargin`](services/keeper/src/jobs/repoMargin.ts) |
+| Fail path | Diverged | `default_close` (uncured margin call) and `default_at_maturity` give the lender RWA worth the amount owed at the guarded price with no haircut, and return the surplus units to the borrower. The lender bears any shortfall. The PRD says the lender keeps all the RWA. The module doc at the top of the file describes both paths | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
+| Legal wrapper | Built | `propose` stores a 32-byte `agreement_hash` | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
+| Matching | Diverged | The lender proposes terms and the borrower accepts, in the console's repo page. There is no RFQ step or quote request | [`RepoView`](apps/console/src/pages/RepoView.tsx) |
+| Yield during repo | Not started | Manufactured payments are not implemented; the contract's module doc lists it as a gap | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
+| "Done when": 3 counterparties, $10M notional | Not started | Not measured; testnet only | – |
+
+### Architecture (§6)
+
+| Item | Status | What the code does | Where |
+|---|---|---|---|
+| §6.2 `Registry` | Diverged | Stores configs and roles, with timelocked changes. The other contracts do not read it at runtime; haircuts, thresholds and spreads are set on each contract by its admin. Syncing from `Registry` is open work | [`ARCHITECTURE.md`](ARCHITECTURE.md), [`registry`](contracts/registry/src/lib.rs) |
+| §6.2 `PriceGuard`, `PledgeVault`, `CreditLine`, `ExitDesk` | Built | Each exists and is tested. `PriceGuard` exposes `lastprice` as well as `guarded_price`. It does not read third-party SEP-40 contracts: the off-chain service pushes each source | [`contracts`](contracts) |
+| §6.2 `RepoDvP` | Diverged | Escrows the RWA for the term. The two USDC legs move straight between the parties' wallets, by token allowance, instead of through the contract. The module doc at the top of the file says so | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
+| §6.2 48h timelock, pauser skips it | Built | `TIMELOCK_DELAY_SECONDS` is 48 hours; the pauser can only stop things | [`common/src/timelock.rs`](contracts/common/src/timelock.rs) |
+| §6.3 Mode A, escrow | Built | `PledgeVault` holds the token | [`pledge-vault`](contracts/pledge-vault/src/lib.rs) |
+| §6.3 Mode B, issuer-lien | Partial | The vault records the lien. The issuer-side freeze and clawback go through `issuer-gateway` adapters (Spiko, Etherfuse, Franklin) that are unconfirmed against live issuers | [`issuer-gateway`](services/issuer-gateway/README.md) |
+| §6.3 Mode C, custodian-lien | Partial | `CustodyMode::CustodianLien` is recorded like mode B. There is no custodian API or tri-party flow | [`common/src/asset.rs`](contracts/common/src/asset.rs) |
+| §6.3 Shared `Custody` contract | Not started | No such contract. `common/src/custody.rs` stores a custody address and nothing reads it | [`common/src/custody.rs`](contracts/common/src/custody.rs) |
+| §6.6 Upgrades, 48h timelock | Partial | Only `Registry` and `PriceGuard` can be upgraded in place, through `queue_upgrade` and `execute_upgrade` behind the 48h timelock. `PledgeVault`, `CreditLine`, `ExitDesk` and `RepoDvP` have no upgrade entry point, so a change to them means a new deployment. "Freeze core logic after audit" has not happened: there has been no audit | [`AUDIT_NOTES.md`](contracts/AUDIT_NOTES.md), [`common/src/upgrade.rs`](contracts/common/src/upgrade.rs) |
+
+### Price Guard (§6.4)
+
+| Item | Status | What the code does | Where |
+|---|---|---|---|
+| Source: issuer NAV | Diverged | Read from the issuer's API (Etherfuse, Spiko) and signed by Ballast's publisher key, which the contract verifies as the registered per-asset key. The issuer does not sign | [`ARCHITECTURE.md`](ARCHITECTURE.md#pricing), [`navSignature.ts`](services/price-guard/src/navSignature.ts) |
+| Source: independent feed | Built | RedStone, pushed by the service with `publish_source`. Chainlink is not integrated | [`redstoneAdapter.ts`](services/price-guard/src/adapters/redstoneAdapter.ts) |
+| Source: last redemption price | Not started | The contract accepts a source named `redemp`, but nothing publishes one: the indexer only mirrors events. [`docs/runbooks/price-halt.md`](docs/runbooks/price-halt.md) describes it as if it existed | [`price-guard/src/adapters/types.ts`](services/price-guard/src/adapters/types.ts) |
+| Source: DEX or RFQ price, monitoring only | Not started | No code reads a DEX or RFQ price | – |
+| Rule: fewer than 2 fresh sources | Built | `Degraded`, value held at the last good price | [`price-guard`](contracts/price-guard/src/lib.rs) |
+| Rule: sources differ by more than the band | Built | `Degraded` and an alert; the band is per asset (`band_bps`), with no built-in default | [`price-guard`](contracts/price-guard/src/lib.rs) |
+| Rule: daily move over the band | Built | Sticky `Halted` until a risk operator calls `confirm_halt_cleared`; a rolling window band (`window_move_band_bps`) is an addition | [`price-halt.md`](docs/runbooks/price-halt.md) |
+| Rule: stale source | Built | Per-asset `max_staleness_s`, optionally per source | [`price-guard`](contracts/price-guard/src/lib.rs) |
+| Rule: liquidation needs `Ok` and a second read | Built | `poke` flags the breach; `liquidate` needs a later ledger, an `Ok` price and a still-confirmed breach | [`credit-line`](contracts/credit-line/src/lib.rs) |
+| Median calculation | Built | Odd count: the middle value. Even count: the two middle values averaged, rounded down | [`price-guard`](contracts/price-guard/src/lib.rs) |
+| Collateral value | Built | `units × guarded_price × (1 − haircut)` | [`common/src/risk.rs`](contracts/common/src/risk.rs) |
+| Haircut: base and FX add-on | Built | `haircut_base_bps + haircut_fx_bps`, capped at 100% | [`common/src/asset.rs`](contracts/common/src/asset.rs) |
+| Haircut: liquidity and concentration add-ons | Not started | The formula has no such terms and no service computes them | – |
+
+### Off-chain services (§6.5)
+
+| Service | Status | What the code does | Where |
+|---|---|---|---|
+| `api` | Built | REST, SEP-10 login, institution API keys, webhooks, KYB and sanctions gate | [`services/api`](services/api/README.md) |
+| `price-guard` | Built | Fetches issuer NAV and RedStone, signs, publishes, alerts on stale or diverging sources | [`services/price-guard`](services/price-guard/src) |
+| `indexer` | Partial | Mirrors contract events into `chain_event`. Reading history from the S3 data lake is a stub that throws, so anything older than the RPC's retention window cannot be recovered | [`services/indexer`](services/indexer/README.md) |
+| `margin-monitor` | Diverged | Polls `CreditLine.ltv` every 15 seconds (not on price updates) and records `margin_event` rows. It does not call liquidation; the keeper does | [`services/margin-monitor`](services/margin-monitor/README.md) |
+| `keeper` | Built | Collateral sync, interest accrual, cure expiry (arms and runs liquidation), repo margin, repo unwind | [`services/keeper`](services/keeper/src/jobs) |
+| `issuer-gateway` | Partial | Internal endpoints for authorize, SEP-8 approve, lien freeze and release, redeem; the issuer APIs behind them are unconfirmed | [`services/issuer-gateway`](services/issuer-gateway/README.md) |
+| `payout-hop` | Partial | See Phase 2, anchor payout hop | [`services/payout-hop`](services/payout-hop/README.md) |
+| `ledger` | Partial | Nightly reconciliation of recorded pledges against `chain_event`, and the journal export. It does not reconcile draws, repayments or balances | [`services/ledger`](services/ledger/README.md) |
+
+### Security and launch (§11)
+
+| Item | Status | What the code does | Where |
+|---|---|---|---|
+| Mainnet caps ($1M total, $250K per borrower) | Not started | No such limit. `MAX_LIMIT` in `credit-line` is an overflow bound, not a business cap | [`credit-line`](contracts/credit-line/src/lib.rs) |
+| Audits, bug bounty, 3-of-5 admin multisig | Not started | Pre-audit; see [`SECURITY.md`](SECURITY.md) and [`contracts/AUDIT_NOTES.md`](contracts/AUDIT_NOTES.md) | – |
 
 ---
 
@@ -596,34 +712,143 @@ fn default_close(e: Env, keeper: Address, id: u64);
 
 ## 9. API (v1)
 
+This section lists every route `services/api` registers, as of the code in `services/api/src/routes` and `services/api/src/server.ts`. A test, `services/api/src/__tests__/prd-routes.test.ts`, fails when a route is added, removed or renamed without this list changing. The request and response bodies of the transaction-building routes are described in the OpenAPI document the service serves at `GET /v1/openapi.json`; that document does not yet cover the read, auth, webhook or API-key routes.
+
+Routes marked **Added** are not in the original design. Routes marked **Differs** behave differently from the original design; the differences are listed below the route list.
+
+### Authentication
+
+| Who | How |
+|---|---|
+| A Stellar account | SEP-10. `POST /v1/auth/challenge` returns a challenge transaction; the wallet signs it; `POST /v1/auth/token` verifies it and returns a session JWT, sent as `Authorization: Bearer <token>`. Single-signer accounts only |
+| An institution | An API key with an HMAC signature: headers `x-api-key`, `x-timestamp`, `x-nonce` and `x-signature`. The signature covers the method, path, query and a hash of the body; the timestamp bounds replay and each nonce is single use |
+| Nobody | Routes marked *public* below need no credentials |
+
+Every other route needs one of the first two, and acts only for the calling party.
+
+### Routes
+
 ```
-Auth: SEP-10 JWT for Stellar accounts; API key + HMAC for institutions.
+Auth
+POST   /v1/auth/challenge                          public   SEP-10 challenge transaction for an account            Added
+POST   /v1/auth/token                              public   signed challenge → session JWT                         Added
+POST   /v1/auth/dev-login                          public   JWT for a linked account with no proof of key          Added
+                                                            ownership. Registered only when ENABLE_DEV_LOGIN=true;
+                                                            the service refuses to start with it in production
 
-GET    /v1/assets                         supported assets, haircuts, price status
-GET    /v1/assets/{id}/price              guarded price, sources, status, history
+API keys (session only: an API key cannot manage API keys)
+POST   /v1/api-keys                                         create a key; the secret is shown once                 Added
+GET    /v1/api-keys                                         list the caller's keys                                 Added
+DELETE /v1/api-keys/{keyId}                                 revoke a key                                           Added
 
-POST   /v1/credit-lines                   lender opens a line for a borrower
-GET    /v1/credit-lines/{id}              limit, drawn, LTV, state, next accrual
-POST   /v1/credit-lines/{id}/pledges      returns an unsigned XDR for the borrower to sign
-POST   /v1/credit-lines/{id}/draws        returns unsigned XDR; optional payout to an anchor with memo
-POST   /v1/credit-lines/{id}/repayments   returns unsigned XDR
-DELETE /v1/credit-lines/{id}/pledges/{p}  release; returns unsigned XDR if LTV permits
+Assets and prices
+GET    /v1/assets                                  public   supported assets, haircuts, price status
+GET    /v1/assets/{id}/price                       public   guarded price, sources, status, history
+                                                            (?limit= 1-500, default 50; ?from= ?to=)
+GET    /v1/public/markets                          public   every asset's on-chain guarded price next to the       Added
+                                                            latest raw reading from each source
 
-POST   /v1/exit/quotes                    { asset, units } → { price, spread_bps, usdc_out, expires_at }
-POST   /v1/exit/quotes/{id}/execute       returns unsigned XDR; or server-side payout hop to an anchor
+Parties and compliance
+GET    /v1/parties/by-account/{account}                     the onboarded party behind a G-address                 Added
+GET    /v1/compliance/status                                the caller's own compliance standing                   Added
 
-POST   /v1/repo/proposals                 terms → proposal id
-POST   /v1/repo/proposals/{id}/accept     returns unsigned XDR for atomic leg 1
-POST   /v1/repo/trades/{id}/unwind        returns unsigned XDR for leg 2
+Credit lines
+POST   /v1/credit-lines                                     lender opens a line for a borrower; unsigned XDR
+GET    /v1/credit-lines/{id}                                limit, drawn, rate, state; the contract's own view
+                                                            once the line is on-chain
+POST   /v1/credit-lines/{id}/fund                           lender funds the line; unsigned XDR                    Added
+POST   /v1/credit-lines/{id}/withdrawals                    lender withdraws undrawn funds or interest;            Added
+                                                            unsigned XDR
+POST   /v1/credit-lines/{id}/pledges                        borrower pledges collateral; unsigned XDR
+DELETE /v1/credit-lines/{id}/pledges/{pledgeId}             release; unsigned XDR if the line stays Healthy
+POST   /v1/credit-lines/{id}/draws                          borrower draws; unsigned XDR                           Differs
+POST   /v1/credit-lines/{id}/repayments                     borrower repays; unsigned XDR. `amount` is a cap:
+                                                            the contract applies min(amount, owed)
+POST   /v1/credit-lines/{id}/close-liquidation              lender closes a liquidated line; unsigned XDR          Added
 
-GET    /v1/positions?party=               everything a party has open
-GET    /v1/reports/daily?date=            positions, marks, margin events, P&L (CSV/JSON)
+Exit desk
+POST   /v1/exit/quotes                                      { asset, units } → price, spread, USDC out, expiry
+POST   /v1/exit/quotes/{id}/execute                         unsigned XDR; `minUsdcOut` may not be below 99% of     Differs
+                                                            the quote
 
-Webhooks (HMAC-signed, retried with backoff):
-  price.status_changed · margin.state_changed · margin.call_issued · margin.cured
-  liquidation.started · liquidation.completed · exit.filled · repo.leg1_settled
-  repo.unwind_due · repo.defaulted
+Repo
+POST   /v1/repo/proposals                                   terms → trade id and unsigned XDR
+POST   /v1/repo/proposals/{id}/accept                       unsigned XDR for atomic leg 1
+POST   /v1/repo/trades/{id}/unwind                          unsigned XDR for leg 2
+POST   /v1/repo/trades/{id}/top-ups                         cash borrower adds collateral to cure a margin call;   Added
+                                                            unsigned XDR
+
+Transactions
+POST   /v1/tx/submit                                        takes the signed envelope back, submits it, waits for  Added
+                                                            the result and applies it to the books
+GET    /v1/tx/{hash}                                        status of a transaction this API built for the caller  Added
+POST   /v1/tx/{hash}/settle                                 applies the result of a transaction the caller         Added
+                                                            submitted some other way, or whose submit timed out
+
+Positions and reports
+GET    /v1/positions?party=                                 the caller's credit lines, pledges, exit quotes and
+                                                            repo trades. `party` must be the caller
+GET    /v1/reports/daily                                    the caller's margin events, liquidations, draws and    Differs
+                                                            repayments, with price snapshots (?date= or ?from=
+                                                            &to=, at most 31 days; ?format=json|csv)
+
+Webhooks
+GET    /v1/webhooks/events                                  the event names that can be subscribed to              Added
+POST   /v1/webhooks/subscriptions                           register an https endpoint and its events; the         Added
+                                                            signing secret is shown once
+GET    /v1/webhooks/subscriptions                           list the caller's subscriptions                        Added
+PATCH  /v1/webhooks/subscriptions/{id}                      change a subscription                                  Added
+DELETE /v1/webhooks/subscriptions/{id}                      deactivate a subscription; its history is kept         Added
+GET    /v1/webhooks/subscriptions/{id}/deliveries           delivery attempts for a subscription                   Added
+POST   /v1/webhooks/deliveries/{id}/redeliver               put a dead-lettered delivery back in the queue         Added
+
+Service
+GET    /v1/openapi.json                            public   OpenAPI 3.1 document for the transaction-building      Added
+                                                            routes
+GET    /healthz                                    public   liveness                                               Added
+GET    /readyz                                     public   readiness                                              Added
 ```
+
+A route that returns unsigned XDR answers `201` with `{ xdr, txHash }` and, where one was created, the id of the new record. Nothing has happened on-chain at that point. The caller signs the envelope and either sends it back through `POST /v1/tx/submit` or submits it some other way and then calls `POST /v1/tx/{hash}/settle`.
+
+### Where the API differs from the original design
+
+- **`POST /v1/credit-lines/{id}/draws`** returns unsigned XDR only. The optional payout to an anchor with a memo is not part of this route.
+- **`POST /v1/exit/quotes/{id}/execute`** returns unsigned XDR only. There is no server-side payout hop to an anchor on this route. One quote can have only one pending execute at a time.
+- **`GET /v1/reports/daily`** covers margin events, liquidations, draws, repayments and price snapshots for the caller's own lines. It does not include positions, marks or P&L. It takes a single `date` or a `from`/`to` range of at most 31 days, and refuses a report of more than 10,000 rows.
+- **`GET /v1/positions`** returns only the caller's own book: `party` must be the caller's party id.
+- **Submission is a route of its own.** The original design returned unsigned XDR and left submission to the caller. The API now also takes the signed envelope back (`/v1/tx/submit`) so it can apply the result to its books, and only for transactions it built for that caller. It is not a general relay.
+- **The lender's side has routes.** `fund`, `withdrawals` and `close-liquidation` exist because the contract has those lender-authorized functions and there was no other way to reach them through the API.
+
+### Webhooks
+
+Deliveries are HMAC-signed and retried with backoff. A delivery that exhausts its retries is dead-lettered and can be queued again with `POST /v1/webhooks/deliveries/{id}/redeliver`.
+
+| Event | Status |
+|---|---|
+| `price.status_changed` | Deliverable |
+| `margin.state_changed` | Deliverable |
+| `margin.call_issued` | Deliverable |
+| `margin.cured` | Deliverable |
+| `liquidation.started` | Deliverable |
+| `liquidation.completed` | Deliverable |
+| `exit.filled` | Deliverable |
+| `repo.leg1_settled` | Deliverable |
+| `repo.unwind_due` | Reserved: nothing emits it yet, so it cannot be subscribed to |
+| `repo.defaulted` | Reserved: nothing emits it yet, so it cannot be subscribed to |
+
+`GET /v1/webhooks/events` returns the deliverable names. The list in code is `DELIVERABLE_WEBHOOK_EVENTS` in `packages/domain-types/src/webhook.ts`.
+
+### Not yet
+
+Planned in the original design and not served today:
+
+- A payout to an anchor, with a memo, as part of a draw.
+- A server-side payout hop to an anchor as part of an exit.
+- Positions, marks and P&L in the daily report.
+- The `repo.unwind_due` and `repo.defaulted` webhook events.
+- Multi-signature accounts at login: SEP-10 verification is single-signer.
+- An OpenAPI description of the read, auth, webhook and API-key routes.
 
 Ballast never holds customer signing keys. Every state change the customer initiates returns
 unsigned XDR for them to sign. The only exceptions are the keeper and the payout hop, which are
