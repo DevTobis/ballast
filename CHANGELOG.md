@@ -6,12 +6,19 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- `PRD.md` has an "Implementation status" section: every Phase 1-3 feature and every §6.2-6.5 item marked
+  Built, Partial, Diverged or Not started, with a note and a link to the code. Version bumped to 1.1 (#748).
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
+- `scripts/check-deploy-config.sh`, run in CI: `docker compose config` on both compose files, the expected
+  service list with and without the `lending` and `seed` profiles, every variable the prod compose reads
+  being in `deploy/.env.prod.example`, and `caddy validate` on `deploy/Caddyfile`. Dummy values only (#772).
 
 ### Changed
 - The license is now MIT everywhere it is declared: `contracts/Cargo.toml` said `UNLICENSED` (inherited by all nine
   crates) and no `package.json` had a `license` field, while `LICENSE` and the README say MIT (#760).
+- `services/api`'s `typecheck` now also checks the e2e drills (`e2e/*.ts`) through `tsconfig.e2e.json`, so a drill
+  that no longer compiles fails CI instead of the next testnet run (#737).
 - **Breaking (`pledge-vault` ABI, #180):** `PledgeVault::configure_asset` now takes only
   `admin, asset, credit_line, custody_mode`; its `price_guard`, `haircut_bps` and `thresholds`
   arguments are gone, and `asset_configured` carries `(credit_line, custody_mode)`. `release`
