@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SpikoAdapter } from "../adapters/spikoAdapter.js";
 import { EtherfuseAdapter } from "../adapters/etherfuseAdapter.js";
 import { FranklinAdapter } from "../adapters/franklinAdapter.js";
+import { requireLiveConfig } from "../adapters/liveShared.js";
 
 const TIMEOUT_MS = 20;
 const TIMEOUT_ENV = "ISSUER_GATEWAY_TIMEOUT_MS";
@@ -126,5 +127,22 @@ describe("issuer response body timeouts", () => {
       message: `${operation}: request timed out after ${TIMEOUT_MS} ms`,
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("requireLiveConfig", () => {
+  it.each(["https://a.example/", "https://a.example//", "https://a.example"])(
+    "normalises %s to a base URL with no trailing slash",
+    (baseUrl) => {
+      expect(requireLiveConfig("Spiko", baseUrl, "k").baseUrl).toBe("https://a.example");
+    },
+  );
+
+  it("keeps a path on the base URL and drops only the trailing slash", () => {
+    expect(requireLiveConfig("Spiko", "https://a.example/api/", "k").baseUrl).toBe("https://a.example/api");
+  });
+
+  it("treats a base URL of only slashes as missing", () => {
+    expect(() => requireLiveConfig("Spiko", "/", "k")).toThrow("SpikoAdapter: missing required config: baseUrl");
   });
 });

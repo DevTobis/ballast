@@ -242,6 +242,15 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   `MAX_FUTURE_SKEW_S` (60s) ahead of the ledger, and a future-dated reading is never "fresh". Before
   this, `now.saturating_sub(observed_at)` made any future timestamp look zero seconds old, so a unit
   mix-up (milliseconds for seconds) or a skewed clock could pin a value as current indefinitely.
+- A reading is also rejected if its price is above `MAX_PRICE` (10^9 in the 7-decimal fixed point,
+  one cap for every asset). `within_band` and the daily and window move checks multiplied a price
+  difference by 10,000 with `overflow-checks` on, so a reading near `i128::MAX / 2` made that
+  multiplication trap: after it, every publish that left two fresh sources reverted until the large
+  reading aged out after `max_staleness_s` (#783). Those checks now use `checked_mul` and treat a
+  deviation they cannot represent as outside the band (`Degraded` for sources, `Halted` for a move),
+  and the median no longer adds two prices. A cap that applies to all assets is a limit for an asset
+  priced above 10^9 per unit; a per-asset limit would need a new field in `AssetGuardConfig` and a
+  migration of stored configs.
 - NAV is signed by the **price publisher's** key (`configure_issuer_key` registers it), because
   issuers publish unsigned data. The attestor key is the same key that is authorised to publish, so
   on-chain the signature adds no protection against a compromised publisher: it records who relayed
@@ -392,8 +401,16 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   ceilings (`DataKey::BorrowerDue`) and never shortens the expiry (`accept_and_settle`, `write_borrower_due`), rather than
   this trade's ceiling alone, which would strand every earlier trade's keeper or lender `unwind`.
   The sum is released by `unwind`, `default_close` and `default_at_maturity`
-  (`release_borrower_due`), so a closed trade stops counting toward what the next settle approves. A closed trade's share also stays spendable in the live
-  allowance until the next settle or expiry (#843).
+  (`release_borrower_due`), so a closed trade stops counting toward what the next settle approves.
+  What stays in the *live* allowance depends on who signed the closing call (#843). A
+  borrower-signed `unwind` shrinks it to the sum still owed on the borrower's other settled trades,
+  zero if none (`shrink_leg2_allowance`; skipped once the allowance has expired, because the token
+  refuses a positive approval in the past). A lender's or keeper's `unwind` spends only what the
+  trade owed, and `default_close` and `default_at_maturity` spend nothing, and the borrower signs
+  none of them, so the part of the trade's ceiling that was not spent stays spendable until the
+  next settle re-approves the accurate sum, a borrower-signed `unwind`, or expiry (at most about a
+  week past maturity). It can only be spent by `unwind` of a `Settled` trade of that borrower, so
+  it is not a loss by itself, but it is larger than the borrower owes.
 - **Terms.** `propose` holds a trade's term, counted from the proposal to `maturity_at`, to its
   `kind`: 24h for intraday, 48h for overnight, 30 days for term and for open. It also refuses a
   `rate_bps` above 10,000 (100% a year). Both are checked before the lender's allowance is granted.
@@ -409,6 +426,13 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   guarded price with no haircut, capped at the pledge; any remainder returns to the borrower. If the
   collateral is worth less than the exposure the lender takes all of it and bears the shortfall.
   No USDC moves on default.
+- **The `keeper` argument of `call_margin` and `default_close` must be the stored keeper** (#844).
+  The contract authenticated the stored keeper and then called `require_auth` on whatever address
+  the caller passed, so the argument meant nothing: a transaction carrying both signatures could
+  name any address. It is now compared with the stored keeper, like the admin argument elsewhere,
+  and a mismatch panics with `repo-dvp: keeper argument mismatch`. This does not change who is
+  allowed to act, only what a transaction has to say. Nothing in this repository calls these two
+  functions off-chain yet; a keeper client must pass the keeper's own address.
 - **Margin and maturity semantics.** What each value and path actually means, and what follows:
   - **`margin_call_amount` is a value shortfall, not a unit count.** `call_margin` sets it to
     `max(0, exposure * 10_000 / margin_call_bps - collateral_value)`, where `collateral_value` is
@@ -485,15 +509,15 @@ Traceability matrix mapping core PRD invariants (§8) to unit and integration te
 | Invariant | Description | Contract | Status | Covering Test(s) / Gap Issue |
 |---|---|---|---|---|
 | **2** | No draws/exits/repos on a bad price (must be `Ok`) | `ExitDesk` | Covered | `test::exit_panics_on_degraded_price`<br>`test::exit_panics_on_halted_price` |
-| **2** | No draws/exits/repos on a bad price (must be `Ok`) | `RepoDvP` | NOT COVERED | Gap: `propose` and `accept_and_settle` never read `PriceGuard` (see [#1278](https://github.com/DevTobis/ballast/issues/1278)) |
+| **2** | No draws/exits/repos on a bad price (must be `Ok`) | `RepoDvP` | Covered | `accept_and_settle` refuses unless the guarded price is `Ok` (#1278): `test::accept_and_settle_settles_on_an_ok_price`<br>`test::accept_and_settle_refuses_a_degraded_price`<br>`test::accept_and_settle_refuses_a_halted_price`<br>`test::a_refused_settlement_moves_nothing_and_can_settle_once_the_price_recovers`. `propose` does not read the price: it moves no funds, and settlement checks again. Risk-reducing paths stay unchecked (`test::unwind_still_closes_a_settled_repo_on_a_halted_price`). |
 | **5** | Pausing cannot move funds; blocks new risk only | `ExitDesk` | Covered | `test::pauser_can_pause_exits_and_exit_panics_while_quote_and_withdraw_work`<br>`test::pauser_can_pause_all_and_exit_panics_while_quote_and_withdraw_work` |
 | **5** | Pausing cannot move funds; blocks new risk only | `RepoDvP` | Covered | `test::sac::pausing_repos_stops_accept_and_settle`<br>`test::sac::pausing_all_stops_accept_and_settle_too`<br>`test::sac::unwind_still_works_while_paused`<br>`test::sac::margin_cure_and_default_paths_still_work_while_paused`<br>`test::sac::default_close_still_works_while_paused` |
 | **6** | Admin cannot move user funds | `ExitDesk` | Partial | By design the admin **can** withdraw the desk's own USDC float and RWA inventory (`test::the_admin_can_take_the_usdc_float_back_out`, `test::withdrawing_rwa_inventory_frees_room_under_the_inventory_cap`); `test::only_the_admin_can_withdraw` shows nobody else can. This exception is documented under [Admin-set parameters that change settlement value](#admin-set-parameters-that-change-settlement-value) (#209). Holder funds never sit in the desk between calls, since `exit` is atomic. |
-| **6** | Admin cannot move user funds | `RepoDvP` | NOT COVERED | Gap: No admin fund sweep function exists, but no explicit negative unit test asserts immobility of pledged user funds against admin keys (see [#1279](https://github.com/DevTobis/ballast/issues/1279)) |
+| **6** | Admin cannot move user funds | `RepoDvP` | Covered | `test::admin_custody` (#1279), on real SACs with each call authorised for the admin alone. Every admin entry point (`set_usdc`, `set_cure_grace`, `set_maturity_grace`, `configure_asset`, `queue_asset_config` / `execute_asset_config` / `cancel_asset_config`, `disable_asset`, `enable_asset`, `queue_unpause` / `cancel_unpause`, plus the pauser's `pause`) leaves both parties' balances, the contract's held collateral and the leg-2 allowance unchanged; the admin cannot `unwind`, `default_at_maturity`, `default_close` or `release_excess` a settled trade, or move the held collateral, the borrower's cash or the leg-2 allowance on the tokens directly. Known exception: `set_usdc` moves nothing but changes the cash token every live trade's leg 2 uses (see the `set_usdc` row in [Admin-set parameters that change settlement value](#admin-set-parameters-that-change-settlement-value)). |
 | **7** | Repo / swap legs are atomic (both settle or neither) | `ExitDesk` | Covered | `test::exit_happy_path_settles_both_legs`<br>`test::an_exit_refused_for_a_short_float_changes_nothing`<br>`test::exit_panics_when_the_float_is_one_stroop_short_of_the_payout` |
 | **7** | Repo / swap legs are atomic (both settle or neither) | `RepoDvP` | Covered | `test::accept_and_settle_reverts_atomically_on_insufficient_cash` |
-| **8** | Issuer controls stay intact (unauthorized recipient reverts) | `ExitDesk` | NOT COVERED | Gap: In-crate unit tests use mock tokens without Stellar Asset Contract (SAC) `AUTH_REQUIRED` verification (see [#1280](https://github.com/DevTobis/ballast/issues/1280)) |
-| **8** | Issuer controls stay intact (unauthorized recipient reverts) | `RepoDvP` | NOT COVERED | Gap: In-crate unit tests use mock tokens without SAC authorization revocation checks (see [#1280](https://github.com/DevTobis/ballast/issues/1280)) |
+| **8** | Issuer controls stay intact (unauthorized recipient reverts) | `ExitDesk` | Covered | `test::sac` (#1280), on real SACs: the RWA issuer has `AUTH_REQUIRED` and `AUTH_REVOCABLE`, USDC's `AUTH_REVOCABLE`. `exit` reverts with the SAC's `BalanceDeauthorizedError` while the desk is not yet authorised for the RWA, while the holder is deauthorised, and while the payout address cannot receive USDC, with no balance, inventory or float change; `withdraw` reverts while the recipient or the desk is deauthorised. Each succeeds once the issuer authorises again. |
+| **8** | Issuer controls stay intact (unauthorized recipient reverts) | `RepoDvP` | Covered | `test::sac::issuer_auth` (#1280), on real SACs with the same issuer flags. `accept_and_settle` reverts with the SAC's `BalanceDeauthorizedError` while the contract is not yet authorised for the RWA, while the borrower is deauthorised for the RWA, and while the borrower cannot receive USDC; `unwind` reverts while the borrower cannot take the collateral back, while the contract's RWA is frozen, and while the lender cannot receive USDC. Neither leg moves and the trade keeps its status; each succeeds once the issuer authorises again. |
 ### Missing hardening
 
 Each item below is a gap in the current code, not a finding about exploitability. Remove a bullet

@@ -1,6 +1,6 @@
 export { BaseContractClient, type ContractClientConfig } from "./base-client.js";
 export { ContractRejectedError, UNSIGNED_TX_TIMEOUT_S, buildUnsignedTx, resolvePokeSource, resolveSimulationSource, simulateRead } from "./unsigned-tx.js";
-export { getTxOutcome, sendSignedTx, txHashOf, type TxOutcome } from "./tx.js";
+export { getTxOutcome, sendSignedTx, txHashOf, TransactionRejectedError, type TxOutcome } from "./tx.js";
 export * from "./scval.js";
 
 export { RegistryClient, type RegistryParamChange, type OnChainAssetConfig } from "./registry-client.js";
