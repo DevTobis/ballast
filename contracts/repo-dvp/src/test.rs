@@ -1802,7 +1802,7 @@ fn existing_trades_can_be_unwound_topped_up_and_defaulted_when_asset_is_disabled
 mod sac {
     use super::*;
 
-    fn setup_sac() -> Harness {
+    pub(super) fn setup_sac() -> Harness {
         let env = Env::default();
         env.mock_all_auths();
         env.ledger().set_timestamp(1_000);
@@ -3367,5 +3367,424 @@ mod config_timelock {
             &900,
             &bands(6_000, 7_000, 8_000),
         );
+    }
+}
+
+/// PRD §8 invariant 6: the admin cannot move user funds (#1279). Setup and settlement run under
+/// `mock_all_auths`; every call after that is authorised for exactly one address and one
+/// invocation, so "the admin alone" means what it says.
+mod admin_custody {
+    use super::sac::setup_sac;
+    use super::*;
+    use ballast_common::timelock;
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::{IntoVal, Val};
+
+    const UNITS: i128 = 100 * PRICE_SCALE;
+    const CASH: i128 = 90 * PRICE_SCALE;
+
+    /// Everything a repo party owns or is owed on a settled trade.
+    #[derive(Debug, PartialEq)]
+    struct Funds {
+        borrower_usdc: i128,
+        borrower_rwa: i128,
+        lender_usdc: i128,
+        lender_rwa: i128,
+        held_rwa: i128,
+        held_usdc: i128,
+        leg2_allowance: i128,
+        status: RepoStatus,
+    }
+
+    fn funds(h: &Harness, id: u64) -> Funds {
+        let usdc = token::Client::new(&h.env, &h.usdc);
+        let rwa = token::Client::new(&h.env, &h.rwa);
+        Funds {
+            borrower_usdc: usdc.balance(&h.cash_borrower),
+            borrower_rwa: rwa.balance(&h.cash_borrower),
+            lender_usdc: usdc.balance(&h.cash_lender),
+            lender_rwa: rwa.balance(&h.cash_lender),
+            held_rwa: rwa.balance(&h.repo),
+            held_usdc: usdc.balance(&h.repo),
+            leg2_allowance: usdc.allowance(&h.cash_borrower, &h.repo),
+            status: RepoDvpClient::new(&h.env, &h.repo).trade(&id).status,
+        }
+    }
+
+    /// A settled one-hour trade on real SACs, with the borrower's leg-2 allowance in place.
+    fn settled() -> (Harness, u64) {
+        let h = setup_sac();
+        let id = propose(&h, UNITS, CASH, 500, h.env.ledger().timestamp() + 3_600);
+        token::StellarAssetClient::new(&h.env, &h.rwa).mint(&h.cash_borrower, &UNITS);
+        token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_lender, &CASH);
+        RepoDvpClient::new(&h.env, &h.repo).accept_and_settle(&h.cash_borrower, &id);
+        (h, id)
+    }
+
+    /// Authorises `address` for exactly one call: `fn_name` on `contract` with `args`.
+    fn only(
+        h: &Harness,
+        address: &Address,
+        contract: &Address,
+        fn_name: &str,
+        args: soroban_sdk::Vec<Val>,
+    ) {
+        h.env.mock_auths(&[MockAuth {
+            address,
+            invoke: &MockAuthInvoke {
+                contract,
+                fn_name,
+                args,
+                sub_invokes: &[],
+            },
+        }]);
+    }
+
+    fn thresholds() -> MarginThresholds {
+        MarginThresholds {
+            warning_bps: 7_000,
+            margin_call_bps: 8_000,
+            liquidation_bps: 9_500,
+        }
+    }
+
+    #[test]
+    fn set_usdc_by_the_admin_alone_moves_no_funds() {
+        let (h, id) = settled();
+        let before = funds(&h, id);
+        let other = h
+            .env
+            .register_stellar_asset_contract_v2(Address::generate(&h.env))
+            .address();
+
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "set_usdc",
+            (&h.admin, &other).into_val(&h.env),
+        );
+        RepoDvpClient::new(&h.env, &h.repo).set_usdc(&h.admin, &other);
+
+        assert_eq!(funds(&h, id), before);
+    }
+
+    #[test]
+    fn grace_settings_by_the_admin_alone_move_no_funds() {
+        let (h, id) = settled();
+        let before = funds(&h, id);
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "set_cure_grace",
+            (&h.admin, 7_200u64).into_val(&h.env),
+        );
+        repo.set_cure_grace(&h.admin, &7_200);
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "set_maturity_grace",
+            (&h.admin, 172_800u64).into_val(&h.env),
+        );
+        repo.set_maturity_grace(&h.admin, &172_800);
+
+        assert_eq!(funds(&h, id), before);
+    }
+
+    #[test]
+    fn asset_config_changes_by_the_admin_alone_move_no_funds() {
+        let (h, id) = settled();
+        let before = funds(&h, id);
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+        let cap = 1_000_000_000_000i128;
+        let term = 30 * 24 * 3_600u64;
+
+        // A tightening change applies at once.
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "configure_asset",
+            (
+                &h.admin,
+                &h.rwa,
+                &h.price_guard,
+                600u32,
+                thresholds(),
+                cap,
+                term,
+            )
+                .into_val(&h.env),
+        );
+        repo.configure_asset(
+            &h.admin,
+            &h.rwa,
+            &h.price_guard,
+            &600,
+            &thresholds(),
+            &cap,
+            &term,
+        );
+        assert_eq!(funds(&h, id), before);
+
+        // A loosening change goes through the timelock: queue, execute (permissionless), cancel.
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "queue_asset_config",
+            (
+                &h.admin,
+                &h.rwa,
+                &h.price_guard,
+                300u32,
+                thresholds(),
+                cap,
+                term,
+            )
+                .into_val(&h.env),
+        );
+        let queued = repo.queue_asset_config(
+            &h.admin,
+            &h.rwa,
+            &h.price_guard,
+            &300,
+            &thresholds(),
+            &cap,
+            &term,
+        );
+        h.env
+            .ledger()
+            .set_timestamp(h.env.ledger().timestamp() + timelock::TIMELOCK_DELAY_SECONDS);
+        h.env.mock_auths(&[]);
+        repo.execute_asset_config(&queued);
+        assert_eq!(funds(&h, id), before);
+
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "queue_asset_config",
+            (
+                &h.admin,
+                &h.rwa,
+                &h.price_guard,
+                200u32,
+                thresholds(),
+                cap,
+                term,
+            )
+                .into_val(&h.env),
+        );
+        let cancelled = repo.queue_asset_config(
+            &h.admin,
+            &h.rwa,
+            &h.price_guard,
+            &200,
+            &thresholds(),
+            &cap,
+            &term,
+        );
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "cancel_asset_config",
+            (&h.admin, cancelled).into_val(&h.env),
+        );
+        repo.cancel_asset_config(&h.admin, &cancelled);
+
+        assert_eq!(funds(&h, id), before);
+    }
+
+    #[test]
+    fn disabling_and_enabling_the_asset_by_the_admin_alone_move_no_funds() {
+        let (h, id) = settled();
+        let before = funds(&h, id);
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "disable_asset",
+            (&h.admin, &h.rwa).into_val(&h.env),
+        );
+        repo.disable_asset(&h.admin, &h.rwa);
+        assert_eq!(funds(&h, id), before);
+
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "enable_asset",
+            (&h.admin, &h.rwa).into_val(&h.env),
+        );
+        repo.enable_asset(&h.admin, &h.rwa);
+        assert_eq!(funds(&h, id), before);
+    }
+
+    #[test]
+    fn pausing_and_unpausing_move_no_funds() {
+        let (h, id) = settled();
+        let before = funds(&h, id);
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+        // `pause` calls `pauser.require_auth()` and then `access::require_pauser`, which asks again,
+        // so the pauser's one call carries two authorisations.
+        let pause_args: soroban_sdk::Vec<Val> = (&h.pauser, PauseScope::All).into_val(&h.env);
+        let pause = MockAuthInvoke {
+            contract: &h.repo,
+            fn_name: "pause",
+            args: pause_args,
+            sub_invokes: &[],
+        };
+        h.env.mock_auths(&[
+            MockAuth {
+                address: &h.pauser,
+                invoke: &pause,
+            },
+            MockAuth {
+                address: &h.pauser,
+                invoke: &pause,
+            },
+        ]);
+        repo.pause(&h.pauser, &PauseScope::All);
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "queue_unpause",
+            (&h.admin, PauseScope::All).into_val(&h.env),
+        );
+        let unpause = repo.queue_unpause(&h.admin, &PauseScope::All);
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "cancel_unpause",
+            (&h.admin, unpause).into_val(&h.env),
+        );
+        repo.cancel_unpause(&h.admin, &unpause);
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "queue_unpause",
+            (&h.admin, PauseScope::All).into_val(&h.env),
+        );
+        let unpause = repo.queue_unpause(&h.admin, &PauseScope::All);
+        h.env
+            .ledger()
+            .set_timestamp(h.env.ledger().timestamp() + timelock::TIMELOCK_DELAY_SECONDS);
+        h.env.mock_auths(&[]);
+        repo.execute_unpause(&unpause);
+
+        assert_eq!(funds(&h, id), before);
+    }
+
+    #[test]
+    fn the_admin_alone_cannot_move_a_settled_trades_cash_or_collateral() {
+        let (h, id) = settled();
+        let repo = RepoDvpClient::new(&h.env, &h.repo);
+        let trade = repo.trade(&id);
+        // The borrower can cover leg 2 in full, so an unwind would succeed for anyone allowed to
+        // call it: what stops the admin below is the caller check, not a short balance.
+        let interest = total_due(&trade, trade.settled_at.unwrap()) - CASH;
+        token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_borrower, &interest);
+        // Past maturity and its grace, so every leg-2 and default path is open to a party.
+        h.env
+            .ledger()
+            .set_timestamp(trade.maturity_at + repo.maturity_grace_seconds());
+        let before = funds(&h, id);
+
+        // Each fund-moving entry point, called by the admin with the admin's signature on it.
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "unwind",
+            (&h.admin, id).into_val(&h.env),
+        );
+        assert!(repo.try_unwind(&h.admin, &id).is_err());
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "default_at_maturity",
+            (&h.admin, id).into_val(&h.env),
+        );
+        assert!(repo.try_default_at_maturity(&h.admin, &id).is_err());
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "default_close",
+            (&h.admin, id).into_val(&h.env),
+        );
+        assert!(repo.try_default_close(&h.admin, &id).is_err());
+        only(
+            &h,
+            &h.admin,
+            &h.repo,
+            "release_excess",
+            (&h.admin, id, PRICE_SCALE).into_val(&h.env),
+        );
+        assert!(repo
+            .try_release_excess(&h.admin, &id, &PRICE_SCALE)
+            .is_err());
+
+        // The tokens directly: the collateral the contract holds, the borrower's cash, and the
+        // leg-2 allowance the borrower granted the contract.
+        let rwa = token::Client::new(&h.env, &h.rwa);
+        let usdc = token::Client::new(&h.env, &h.usdc);
+        only(
+            &h,
+            &h.admin,
+            &h.rwa,
+            "transfer",
+            (&h.repo, &h.admin, UNITS).into_val(&h.env),
+        );
+        assert!(rwa.try_transfer(&h.repo, &h.admin, &UNITS).is_err());
+        only(
+            &h,
+            &h.admin,
+            &h.usdc,
+            "transfer",
+            (&h.cash_borrower, &h.admin, CASH).into_val(&h.env),
+        );
+        assert!(usdc
+            .try_transfer(&h.cash_borrower, &h.admin, &CASH)
+            .is_err());
+        only(
+            &h,
+            &h.admin,
+            &h.usdc,
+            "transfer_from",
+            (&h.repo, &h.cash_borrower, &h.admin, CASH).into_val(&h.env),
+        );
+        assert!(usdc
+            .try_transfer_from(&h.repo, &h.cash_borrower, &h.admin, &CASH)
+            .is_err());
+
+        assert_eq!(funds(&h, id), before);
+        assert_eq!(usdc.balance(&h.admin), 0);
+        assert_eq!(rwa.balance(&h.admin), 0);
+
+        // The same unwind succeeds for the lender, so the admin's refusal above was about who
+        // asked, not about the trade.
+        only(
+            &h,
+            &h.cash_lender,
+            &h.repo,
+            "unwind",
+            (&h.cash_lender, id).into_val(&h.env),
+        );
+        repo.unwind(&h.cash_lender, &id);
+        assert_eq!(repo.trade(&id).status, RepoStatus::Unwound);
     }
 }
