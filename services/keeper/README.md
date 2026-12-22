@@ -23,6 +23,84 @@ Jobs run one at a time through a shared queue, because they share one account an
 Each job returns `{ processed, skipped, errors }`; a failing row is logged and does not stop the rest.
 Liquidation and margin steps are written to be safe to repeat after a crash (see [../../TROUBLESHOOTING.md](../../TROUBLESHOOTING.md#liquidation-runs-get-stuck-or-stop-half-finished) for operator recovery steps).
 
+## Fees
+
+Every transaction the keeper submits is paid for in XLM by the keeper account. Nothing else funds it, and
+an account that cannot pay stops accrual, margin calls and liquidations without any other error.
+
+### What submits, and how often
+
+| job | submits | how often |
+|---|---|---|
+| `interest-accrual` | one `CreditLine.poke` per open line with an on-chain id | every run: hourly by default, so 24 a day per line |
+| `cure-expiry` | one `poke` to arm the breach flag, later `CreditLine.liquidate` and one `PledgeVault.liquidate` per pledged asset | once per line that reaches liquidation level |
+| `sync-collateral` | one `sync_collateral` | only for a line whose pledged units differ from the vault's |
+| `repo-margin` | `call_margin` to open a call, `call_margin` again to clear a cured one, or `default_close` | once per event on a settled trade |
+| `repo-unwind` | one `unwind` | once per trade, at maturity |
+| balance check | nothing: it reads Horizon | `KEEPER_BALANCE_CRON` |
+
+The hourly `poke` is the only spend that does not depend on something happening, and with more than a
+handful of lines it is nearly all of the spend. Changing `KEEPER_INTEREST_ACCRUAL_CRON` changes it in
+proportion. With `KEEPER_DRY_RUN=true` nothing is submitted and nothing is spent.
+
+### What a transaction costs
+
+The fee is not configured anywhere. Each envelope is built with the network base fee (100 stroops) and
+then simulated, which adds the Soroban resource fee for that call. The network charges at most the fee
+the envelope declares, and usually less.
+
+Charged to the keeper account of the 2026-10-26 testnet deployment (`TESTNET_DEPLOYMENT.md`), one
+transaction each, read from Horizon:
+
+| call | fee charged | fee declared |
+|---|---|---|
+| `CreditLine.poke` | 0.0008186 XLM | 0.0013234 XLM |
+| `CreditLine.sync_collateral` | 0.0003959 XLM | 0.0008799 XLM |
+| `CreditLine.liquidate` | 0.0045752 XLM | 0.0056114 XLM |
+| `PledgeVault.liquidate` (one asset) | 0.0011547 XLM | 0.0016516 XLM |
+| `RepoDvp.call_margin` | 0.0008265 XLM | 0.0013223 XLM |
+| `RepoDvp.default_close` | 0.0018658 XLM | 0.0023748 XLM |
+| `RepoDvp.unwind` | 0.0019075 XLM | 0.0023748 XLM |
+
+These are single samples on testnet with small lines. Resource fees depend on how much state a call reads
+and writes and on network settings, so treat them as the right order of magnitude and measure your own
+deployment: `fee_charged` on the keeper account's transactions in Horizon.
+
+### Sizing the float
+
+```
+XLM per day  =  open lines x pokes per day x fee per poke
+```
+
+Liquidations, margin calls and unwinds add to this, but each costs a few thousandths of an XLM and
+happens once, so they only matter when lines are few.
+
+Worked example, 200 open lines on the default hourly schedule, at 0.00082 XLM per poke:
+
+```
+200 x 24 x 0.00082  =  3.94 XLM per day, about 118 XLM per 30 days
+```
+
+At 20 lines that is 0.39 XLM per day; at 2,000 lines, 39 XLM per day.
+
+### Choosing `OPERATOR_MIN_XLM`
+
+`OPERATOR_MIN_XLM` (default 20) is the balance below which the balance check fires `operator_balance_low`.
+It is an alert threshold, not a reserve: the keeper keeps submitting below it until the account cannot
+pay.
+
+- Set it to at least **7 days of spend plus 1 XLM**. The 1 XLM is the account's minimum balance, which
+  cannot be spent on fees. Seven days leaves room for a weekend and a slow refill.
+- In the example above that is 7 x 3.94 + 1, about 29 XLM. The default of 20 covers 7 days up to about
+  135 lines; beyond that, raise it.
+- When the alert fires, refill to about 30 days of spend (118 XLM in the example), and fund a new keeper
+  account to that level before the first run.
+- The check runs on `KEEPER_BALANCE_CRON` (default `7 * * * *`, hourly at minute 7). A repeat of the
+  alert is held back for `ALERT_COOLDOWN_S`. If Horizon cannot be reached the check logs the failure and
+  raises no alert, so a quiet channel is not proof of a funded account.
+- `OPERATOR_MIN_XLM` is shared with the price publisher's balance check (`services/price-guard`). If
+  the two accounts need different thresholds, set the variable per service.
+
 ## Deployment Constraints
 
 **Strictly only one keeper instance may run per operator account.**
@@ -104,6 +182,7 @@ repo-unwind and repo-margin schedules to every minute for local work.
   row. `sync-collateral` reads a drifted line again just before submitting, so a pledge or release during
   the read phase is not overwritten. Anything but a positive integer stops the keeper at startup.
 - `ALERT_WEBHOOK_URL`, `ALERT_COOLDOWN_S`, `OPERATOR_MIN_XLM`: low-balance alert delivery and threshold.
+  See [Fees](#fees) for how to choose `OPERATOR_MIN_XLM`.
 - `KEEPER_JOB_TIMEOUT_MS` (default `600000`, 10 minutes): a job still running after this long is abandoned, an error is logged and a `keeper_job_timeout` alert fires, so a stalled RPC or Vault connection cannot hold up every later job (liquidation included). The abandoned promise is ignored if it settles later. A non-numeric or non-positive value falls back to the default. A tick whose previous run of the same job is still queued or running is skipped and logged (`skipped, previous run still in progress`) rather than queued again.
 - `KEEPER_DRY_RUN` (default off): set to `true` to see what the jobs would do without doing it, e.g. when
   checking new thresholds or cure windows, or against a copy of production data. Every job still reads the
