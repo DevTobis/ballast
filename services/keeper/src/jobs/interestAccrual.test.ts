@@ -76,4 +76,20 @@ describe("runInterestAccrualJob", () => {
     expect(result.processed).toBe(0);
     expect(result.errors).toEqual([{ id: "line-1", message: "simulation failed" }]);
   });
+
+  it("records a sign failure against its line and still submits the next line", async () => {
+    const lines = [
+      { id: "line-1", contractLineId: "1" },
+      { id: "line-2", contractLineId: "2" },
+    ];
+    const db = makeDb(lines);
+    const creditLineClient = { poke: vi.fn().mockResolvedValue("unsigned-xdr") };
+    signer.sign.mockRejectedValueOnce(new Error("kms unavailable"));
+    submitMock.mockResolvedValue({ hash: "hash-2", status: "SUCCESS" });
+
+    const result = await runInterestAccrualJob(db, creditLineClient as any, signer as any);
+
+    expect(result).toEqual({ processed: 1, skipped: 0, errors: [{ id: "line-1", message: "kms unavailable" }] });
+    expect(submitMock).toHaveBeenCalledTimes(1);
+  });
 });
