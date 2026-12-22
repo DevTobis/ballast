@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { schema, type Database } from "@ballast/db";
 import type { ApiConfig } from "./config.js";
 import { verifySessionToken } from "./session-token.js";
-import { RateWindow, verifyApiKeyRequest, type ApiKeyScope } from "./apiKeys.js";
+import { EXPIRY_WARNING_MS, RateWindow, verifyApiKeyRequest, type ApiKeyScope } from "./apiKeys.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -84,6 +84,9 @@ export function buildAuthHook(config: ApiConfig, db: Database) {
       }
       if (result.scope === "read" && request.method.toUpperCase() !== "GET" && request.method.toUpperCase() !== "HEAD") {
         return reply.code(403).send({ error: "read-only API key cannot access mutating endpoints" });
+      }
+      if (result.expiresAt && result.expiresAt.getTime() - Date.now() < EXPIRY_WARNING_MS) {
+        reply.header("x-api-key-expires-at", result.expiresAt.toISOString());
       }
       request.partyId = result.partyId;
       request.stellarAccount = result.stellarAccount;

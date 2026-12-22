@@ -25,12 +25,17 @@ You get an HS256 JWT (12h) to send as `Authorization: Bearer <jwt>`.
 Create a key while signed in with a session:
 
 ```
-POST /v1/api-keys   { "label": "ops" }   ->   { "keyId": "bk_…", "secret": "…" }
+POST /v1/api-keys   { "label": "ops", "expiresInDays": 90 }   ->   { "keyId": "bk_…", "secret": "…", "expiresAt": "…" }
 ```
 
 The secret is shown once. Keys can only be created, listed (`GET /v1/api-keys`) and revoked
 (`DELETE /v1/api-keys/:keyId`) with a session, never with a key. To rotate, create the new key, move
 traffic over, then revoke the old one.
+
+`expiresInDays` (1-365) is optional; without it the key never expires. An expired key gets
+`401 api key authentication failed: expired` and no longer counts towards the 10 active keys. It
+stays in the list with its `expiresAt`. During the last 7 days, authenticated responses carry an
+`x-api-key-expires-at` header.
 
 Send these headers on every request:
 

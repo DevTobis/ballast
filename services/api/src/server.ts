@@ -7,7 +7,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "@ballast/db";
 import { ContractRejectedError } from "@ballast/contract-clients";
 import { isTransientRpcError } from "@ballast/network-config";
-import { createLogger } from "@ballast/observability";
+import { createLogger, type Logger } from "@ballast/observability";
 import { loadApiConfig, type ApiConfig } from "./config.js";
 import { registerAuth } from "./auth.js";
 import { getDb } from "./db.js";
@@ -39,6 +39,11 @@ export interface BuildServerOptions {
   chain?: ChainGateway;
   /** Overridable for tests; defaults to the OFAC SDN screener when compliance is enforced. */
   screener?: SanctionsScreener;
+  /**
+   * Defaults to `createLogger("api")`. Fastify's own logger is disabled below, so `app.log.*` is a
+   * no-op: anything an operator needs to see has to go through this one.
+   */
+  logger?: Logger;
 }
 
 function sanitizeErrorMessage(message: unknown): string {
@@ -61,6 +66,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const db = options.db ?? getDb();
   const contracts = options.contracts ?? getContractClients();
   const chain = options.chain ?? getChainGateway();
+  const logger = options.logger ?? createLogger("api");
 
   const app = Fastify({
     logger: false,
@@ -200,7 +206,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         "services/api: ENABLE_DEV_LOGIN=true with NODE_ENV=production — dev-login has no proof of key ownership and must never run in production",
       );
     }
-    app.log.warn(
+    logger.warn(
       "services/api: ENABLE_DEV_LOGIN=true — /v1/auth/dev-login is active (no proof of Stellar key ownership). Never set this in production.",
     );
     registerDevAuthRoutes(app, db, config);

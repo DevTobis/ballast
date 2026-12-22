@@ -306,7 +306,7 @@ leaves every other asset on the same PriceGuard signature-checked:
 `PriceGuard` keeps every per-asset entry (`Config`, `Source`, `SourceNames`, `NavRecord`,
 `LastGood`, `RollingReference`, `RollingReferenceUpdated`, `Halted`, `PendingHaltValue`,
 `IssuerPubKey`, `AssetCode`, `RequireNavSignature`, `LastStatus`, `SourceAllowed`,
-`SourceMaxStaleness`) in persistent storage, one entry per key, with
+`SourceMaxStaleness`) in persistent storage (plus one `Assets` list of every configured asset), one entry per key, with
 the TTL extended (`ttl::extend_persistent`) whenever it is read or written. The instance entry,
 which every publish and every consumer's `guarded_price` loads, holds only the roles, a pending
 admin transfer and the timelock id counter, so its size no longer grows with the number of assets.

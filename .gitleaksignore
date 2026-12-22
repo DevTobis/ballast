@@ -1,0 +1,41 @@
+# Repeated SEP-10 placeholder in historical API tests. It fails the Stellar StrKey checksum.
+26487171c8cd6e655d03ccac5b5b4c3a7ec2deab:services/api/src/__tests__/api-keys.test.ts:stellar-secret-seed:147
+b2d609e233c4d85500a685fc387b6c392581b86d:services/api/src/__tests__/api-keys.test.ts:stellar-secret-seed:241
+78076a4a25fed0a7afbe66bb620f8f40e276954e:services/api/src/__tests__/assets-route.test.ts:stellar-secret-seed:11
+78076a4a25fed0a7afbe66bb620f8f40e276954e:services/api/src/__tests__/auth.test.ts:stellar-secret-seed:11
+8f29f4208054753a1bbbfa820ba960a766b9fd49:services/api/src/__tests__/authorization.test.ts:stellar-secret-seed:12
+0c5a7f5e2a19bda35d804b0b966d3ce9695dcb84:services/api/src/__tests__/compliance.test.ts:stellar-secret-seed:200
+5ab3856eafee5570992ac003be63835d4753c8d2:services/api/src/__tests__/credit-line-view.test.ts:stellar-secret-seed:12
+78076a4a25fed0a7afbe66bb620f8f40e276954e:services/api/src/__tests__/dev-auth-route.test.ts:stellar-secret-seed:22
+1ef273129dd73e8f35409c374371070d7658c294:services/api/src/__tests__/error-handler.test.ts:stellar-secret-seed:21
+e2c6d5a4412947d96b84c172f0c64d95b7e32b82:services/api/src/__tests__/exit-execute-route.test.ts:stellar-secret-seed:13
+78076a4a25fed0a7afbe66bb620f8f40e276954e:services/api/src/__tests__/fund-route.test.ts:stellar-secret-seed:12
+e2c6d5a4412947d96b84c172f0c64d95b7e32b82:services/api/src/__tests__/intent-atomicity.test.ts:stellar-secret-seed:14
+d402f1a57bddd7201ac5ae437f9d604c62237e5b:services/api/src/__tests__/intents.test.ts:stellar-secret-seed:209
+bd3536b7e19d8de00b477c7d0f226b0f35135265:services/api/src/__tests__/lender-exit-routes.test.ts:stellar-secret-seed:14
+0baaca0f7254ae26d86477b56fe2951c40304728:services/api/src/__tests__/markets-route.test.ts:stellar-secret-seed:11
+5fb2f90abdfaf63ee09330159cb796823d55a5a0:services/api/src/__tests__/openapi.test.ts:stellar-secret-seed:15
+efa03c61f4e3c74c17972e5af5cafd9ff83e8d37:services/api/src/__tests__/readyz.test.ts:stellar-secret-seed:12
+e2c6d5a4412947d96b84c172f0c64d95b7e32b82:services/api/src/__tests__/release-route.test.ts:stellar-secret-seed:13
+2525167856a098c33294175869e1320e631ad6c5:services/api/src/__tests__/repo-topup.test.ts:stellar-secret-seed:13
+efa03c61f4e3c74c17972e5af5cafd9ff83e8d37:services/api/src/__tests__/reports.test.ts:stellar-secret-seed:13
+d0ab8df669c785cd444eb7838d225eab18240afa:services/api/src/__tests__/session-token.test.ts:stellar-secret-seed:77
+81c3e9858de03e9278cf55fa9b3312092e39739b:services/api/src/__tests__/simulation-errors.test.ts:stellar-secret-seed:14
+efa03c61f4e3c74c17972e5af5cafd9ff83e8d37:services/api/src/__tests__/tx-status.test.ts:stellar-secret-seed:12
+9db79d915b220e8b2d9ce6a804389e917e021adf:services/api/src/__tests__/tx-submit-settle.test.ts:stellar-secret-seed:20
+89279ff786dcd611cb667894a6bd347e05c2944f:services/api/src/__tests__/webhooks.test.ts:stellar-secret-seed:270
+
+# Historical SEP-10 config test input. It fails the Stellar StrKey checksum.
+# Commit 5ab3856 replaced it with a key generated at test runtime.
+78076a4a25fed0a7afbe66bb620f8f40e276954e:services/api/src/__tests__/config.test.ts:stellar-secret-seed:13
+
+# Public token mint address in the recorded Etherfuse CETES response.
+e51c66b44940431b83801ac895684a7dff2b690c:services/price-guard/src/__fixtures__/etherfuse-cetes-cost.json:generic-api-key:1
+
+# Reference to the SEP10_SIGNING_KEY environment variable.
+f49e43e6240696613becd57e74a332e580ae3358:services/api/src/config.ts:generic-api-key:36
+# The same placeholder (fails the StrKey checksum) in changes merged after this list was written.
+5299ab8976b36024ca8f24b3a07e3ba74b6c74cb:services/api/README.md:stellar-secret-seed:458
+66d033cfb0e966d878578617327865dc902eeb91:services/api/src/__tests__/compliance-load-log.test.ts:stellar-secret-seed:24
+d0e44ae73f2b0e44ea3abe86ab6ddbd4c57b973f:services/api/src/__tests__/compliance-status.test.ts:stellar-secret-seed:64
+caf1e076d9b791aafd9a59bf11f1ee3497bbc94e:services/api/src/__tests__/bigint-serialization.test.ts:stellar-secret-seed:18

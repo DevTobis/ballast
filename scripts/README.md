@@ -96,6 +96,20 @@ the name alone picks the key, not the name plus the network.
 
 ## Prerequisites
 
+`scripts/doctor.sh` checks that the required tools are installed and new enough, and prints an install
+hint for each one that is not. It exits 0 when everything passes, 1 when something is missing or too
+old, and 2 on bad usage. It changes nothing.
+
+| Command | Checks |
+|---|---|
+| `scripts/doctor.sh` | Everything below |
+| `scripts/doctor.sh --for deploy` | bash >= 4.0, stellar >= 25.2, cargo, the `wasm32v1-none` target, python3 >= 3.9 |
+| `scripts/doctor.sh --for dev` | bash >= 4.0, node >= 22.12, pnpm >= 9.0, stellar >= 25.2, openssl, docker or podman |
+| `scripts/doctor.sh --for mainnet` | The `deploy` list plus curl |
+
+`deploy.sh`, `dev-setup.sh` and `deploy-mainnet-prices.sh` run their own subset first and stop if it
+fails. It only checks that a container engine is installed, not that its daemon is running.
+
 A local Stellar network (Core + Horizon + Soroban RPC + friendbot) via `stellar container start
 local` (needs Docker or a Docker-compatible socket, e.g. Podman - see `docker-compose.yml`'s
 `stellar` service for the equivalent image). This pulls the multi-GB `stellar/quickstart` image

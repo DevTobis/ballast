@@ -79,8 +79,15 @@ describe("verifyApiKeyRequest", () => {
   it("accepts a correctly signed request and returns the key's party and account", async () => {
     const { db } = keyDb();
     await expect(verifyApiKeyRequest(db, SECRET_KEY, request(), NOW_MS)).resolves.toEqual({
-      ok: true, partyId: PARTY, stellarAccount: ACCOUNT, keyId: KEY_ID, scope: "trade",
+      ok: true, partyId: PARTY, stellarAccount: ACCOUNT, keyId: KEY_ID, expiresAt: null, scope: "trade",
     });
+  });
+
+  it("names API_KEY_SECRET_KEY when the key it decrypts with is malformed", async () => {
+    const { db } = keyDb();
+    await expect(verifyApiKeyRequest(db, "not-hex", request(), NOW_MS)).rejects.toThrow(
+      "API_KEY_SECRET_KEY must be 32 bytes as 64 hex characters",
+    );
   });
 
   it("rejects a replayed nonce", async () => {
@@ -123,6 +130,16 @@ describe("verifyApiKeyRequest", () => {
   it("rejects a revoked key", async () => {
     const { db } = keyDb({ status: "revoked" });
     await expect(verifyApiKeyRequest(db, SECRET_KEY, request(), NOW_MS)).resolves.toEqual({ ok: false, reason: "revoked" });
+  });
+
+  it("rejects a key at or past its expiry", async () => {
+    const { db } = keyDb({ expiresAt: new Date(NOW_MS) });
+    await expect(verifyApiKeyRequest(db, SECRET_KEY, request(), NOW_MS)).resolves.toEqual({ ok: false, reason: "expired" });
+  });
+
+  it("accepts a key that has not expired yet", async () => {
+    const { db } = keyDb({ expiresAt: new Date(NOW_MS + 1000) });
+    expect((await verifyApiKeyRequest(db, SECRET_KEY, request(), NOW_MS)).ok).toBe(true);
   });
 
   it("rejects a signature made under another secret", async () => {
@@ -218,6 +235,45 @@ describe("API-key requests through the server", () => {
     expect(listed.json().keys).toHaveLength(1);
     expect(JSON.stringify(listed.json())).not.toContain(secret);
     expect(JSON.stringify(listed.json())).not.toMatch(/ciphertext/i);
+  });
+
+  it.each([
+    ["an expired key with 401", -1000, 401, undefined],
+    ["a key near expiry with a warning header", 24 * 3_600_000, 403, true],
+    ["a key far from expiry without the header", 30 * 24 * 3_600_000, 403, false],
+  ])("answers %s", async (_label, offsetMs, status, warns) => {
+    const expiresAt = new Date(Date.now() + offsetMs);
+    const { db } = keyDb({ expiresAt });
+    const app = buildServer({ config, db, contracts: {} as ContractClients });
+    const url = "/v1/api-keys";
+    const res = await app.inject({ method: "GET", url, headers: headersFor("GET", url, "", "nonce-ffffffffffffffff") });
+
+    expect(res.statusCode).toBe(status);
+    if (status === 401) expect(res.json().error).toBe("api key authentication failed: expired");
+    else expect(res.headers["x-api-key-expires-at"]).toBe(warns ? expiresAt.toISOString() : undefined);
+  });
+
+  it("stores and lists the expiry when expiresInDays is given, and none otherwise", async () => {
+    const { db } = keyDb(null);
+    const app = buildServer({ config, db, contracts: {} as ContractClients });
+    const create = (payload: Record<string, unknown>) =>
+      app.inject({ method: "POST", url: "/v1/api-keys", headers: session, payload });
+
+    const before = Date.now();
+    const dated = await create({ expiresInDays: 30 });
+    const open = await create({});
+    expect(dated.statusCode).toBe(201);
+    const expiry = new Date(dated.json().expiresAt).getTime() - 30 * 24 * 3_600_000;
+    expect(expiry).toBeGreaterThanOrEqual(before);
+    expect(expiry).toBeLessThanOrEqual(Date.now());
+    expect(open.json().expiresAt).toBeNull();
+
+    const listed = await app.inject({ method: "GET", url: "/v1/api-keys", headers: session });
+    expect(listed.json().keys.map((k: { expiresAt: string | null }) => k.expiresAt)).toEqual([dated.json().expiresAt, null]);
+
+    for (const expiresInDays of [0, 366, 1.5, "30"]) {
+      expect((await create({ expiresInDays })).statusCode).toBe(400);
+    }
   });
 
   it("refuses to create keys while no encryption key is configured", async () => {

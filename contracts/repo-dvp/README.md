@@ -235,6 +235,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: units must be positive` | `propose` | `units` is zero or negative. | Yes |
 | `repo-dvp: cash_amount must be positive` | `propose` | `cash_amount` is zero or negative. | Yes |
 | `repo-dvp: maturity_at must be in the future` | `propose` | `maturity_at` is not after the ledger's clock. | Yes: pick a later date |
+| `repo-dvp: cash_lender and cash_borrower must differ` | `propose` | Both parties are the same address. | Yes: name a different borrower |
 | `repo-dvp: rate_bps exceeds the maximum rate` | `propose` | `rate_bps` is above 10,000 (100% a year). | Yes |
 | `repo-dvp: an intraday repo must mature within 24 hours` | `propose` | Kind `Intraday` with a term longer than 24 hours. | Yes: shorten the term or pick another kind |
 | `repo-dvp: an overnight repo must mature within 48 hours` | `propose` | Kind `Overnight` with a term longer than 48 hours. | Yes |

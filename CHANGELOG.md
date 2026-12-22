@@ -9,6 +9,15 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 - `PRD.md` section 9 lists every route `services/api` registers (41, up from 17), with how each is authenticated, where
   behaviour differs from the original design, which webhook events are deliverable and which are reserved, and a
   "Not yet" list. `services/api/src/__tests__/prd-routes.test.ts` fails when the list and the code disagree (#923).
+- Optional expiry for institution API keys (`expiresInDays` on creation, `expiresAt` in the list,
+  an `x-api-key-expires-at` warning header in the last 7 days). Needs database migration `0015`.
+- `PriceGuard` implements the SEP-40 Oracle Consumer Interface, version 0.1.0 (#795): `base`, `assets`,
+  `decimals` (7), `resolution` (60 s), `price`, `prices` and `lastprice`, so protocols such as Blend can read it.
+  The view returns `None` unless the guard's status is `Ok`; Ballast's own contracts still use
+  `guarded_price`. **Breaking:** `lastprice(asset: Address) -> GuardedPrice`, an alias of `guarded_price`
+  that nothing in this repository called, is replaced by the SEP's `lastprice(asset: Asset) -> Option<PriceData>`.
+  The new `Assets` list fills as assets are configured; an asset configured before this change is listed
+  once `configure_asset` is called for it again.
 - `scripts/verify-deployment.sh [network]`: a read-only (simulation only, no funded account) check that a deployment's
   contracts, roles, asset config, price guard, exit-desk float and repo cure window match what the deploy scripts set
   (#751).
@@ -16,6 +25,8 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   Built, Partial, Diverged or Not started, with a note and a link to the code. Version bumped to 1.1 (#748).
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
+- `scripts/doctor.sh [--for deploy|dev|mainnet]` checks required tools and versions; `deploy.sh`,
+  `dev-setup.sh` and `deploy-mainnet-prices.sh` run it first (#750).
 - `scripts/check-deploy-config.sh`, run in CI: `docker compose config` on both compose files, the expected
   service list with and without the `lending` and `seed` profiles, every variable the prod compose reads
   being in `deploy/.env.prod.example`, and `caddy validate` on `deploy/Caddyfile`. Dummy values only (#772).
@@ -45,6 +56,9 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   left out, and the count and reasons are logged at every load. On the OFAC files of 2026-12-17 this
   recovers 881 of 943 dropped names and cuts the listings with no screened name from 119 to 3.
 ### Fixed
+- `issuer-gateway`: a `POST` with no body, a `null` body or a body that is not a JSON object now returns
+  `400 request body must be a JSON object` on all five routes, instead of a 500 from destructuring
+  `req.body` (#925).
 - `RepoDvP::unwind` signed by the cash borrower now cuts the borrower's leg-2 USDC allowance to the
   sum still owed on their other settled trades (zero when none) instead of leaving the full ceiling
   spendable for up to a week (#843). The borrower's transaction now authorizes one more nested call, an
