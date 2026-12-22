@@ -44,7 +44,7 @@ export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config:
         partyId: request.partyId,
         stellarAccount: request.stellarAccount!,
         keyId,
-        secretCiphertext: encryptSecret(secret, config.apiKeySecretKey),
+        secretCiphertext: encryptSecret(secret, config.apiKeySecretKey, "API_KEY_SECRET_KEY"),
         label: parsed.data.label ?? null,
       });
       await tx.insert(schema.auditLog).values({

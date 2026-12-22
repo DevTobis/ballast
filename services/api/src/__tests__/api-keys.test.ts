@@ -83,6 +83,13 @@ describe("verifyApiKeyRequest", () => {
     });
   });
 
+  it("names API_KEY_SECRET_KEY when the key it decrypts with is malformed", async () => {
+    const { db } = keyDb();
+    await expect(verifyApiKeyRequest(db, "not-hex", request(), NOW_MS)).rejects.toThrow(
+      "API_KEY_SECRET_KEY must be 32 bytes as 64 hex characters",
+    );
+  });
+
   it("rejects a replayed nonce", async () => {
     const { db } = keyDb();
     expect((await verifyApiKeyRequest(db, SECRET_KEY, request(), NOW_MS)).ok).toBe(true);
