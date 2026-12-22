@@ -31,6 +31,30 @@ The keeper's `cure-expiry` liquidation job explicitly uses the monitor's `margin
 - Keep `MARGIN_MONITOR_POLL_MS` significantly smaller (e.g. 15–30 seconds) than contractual line cure windows (`cureWindowS`, typically hours or days).
 - If poll duration grows as line volume scales, monitor metrics and tune `MARGIN_MONITOR_POLL_MS` to ensure detection lag remains a negligible fraction of `cureWindowS`.
 
+### Sizing MARGIN_MONITOR_POLL_MS (RPC Calls & DB Queries)
+The polling loop in `src/index.ts` and `src/poll.ts` runs **serially**: it loads open `credit_line` rows, checks each line with a `contract_line_id` one at a time via `await recomputeLine(...)`, and starts the `MARGIN_MONITOR_POLL_MS` sleep **only after the entire pass finishes**.
+
+Per pass (for `N` open lines with a `contract_line_id`):
+- **RPC calls:** `N` read-only `CreditLine.ltv` simulations (`1` per line).
+- **DB queries (steady state, no state change):** `1 + N` (`1` query for open `credit_line` rows + `1` latest `margin_event` query per line).
+- **DB queries (when a line's state changes):** up to **`3` additional queries** for that line (`1` `pledge` lookup, `1` `price_snapshot` lookup when a pledge exists, and `1` `margin_event` insert).
+
+**Formulas** (pause `P = MARGIN_MONITOR_POLL_MS` in ms, average pass duration `D` in ms):
+- `passes_per_hour = 3_600_000 / (P + D)`
+- `rpc_calls_per_hour = N * passes_per_hour`
+- `db_queries_per_hour (steady state) = (1 + N) * passes_per_hour`
+
+Upper-bound estimates per hour when `D << P`:
+
+| Open lines (`N`) | `15 s` (`240` passes/hr) — RPC / DB | `30 s` (`120` passes/hr) — RPC / DB | `60 s` (`60` passes/hr) — RPC / DB |
+| --- | --- | --- | --- |
+| `10` | `2,400` / `2,640` | `1,200` / `1,320` | `600` / `660` |
+| `50` | `12,000` / `12,240` | `6,000` / `6,120` | `3,000` / `3,060` |
+| `100` | `24,000` / `24,240` | `12,000` / `12,120` | `6,000` / `6,060` |
+| `250` | `60,000` / `60,240` | `30,000` / `30,120` | `15,000` / `15,060` |
+
+**Public RPC rate limits:** Public Soroban RPC endpoints apply strict per-IP/per-second rate limits. At `100` open lines and the default `15 s` interval (`24,000` simulations/hr, ~`6.7` req/s if passes are fast), a public RPC can throttle or fail simulations, delaying breach detection and extending effective cure windows. When running against a rate-limited RPC, raise `MARGIN_MONITOR_POLL_MS` (keeping it well under `cureWindowS`) or configure `STELLAR_RPC_URL` to use a dedicated RPC node. Because the pause begins after each pass ends, slow RPC responses naturally reduce effective pass frequency as `D` grows.
+
 ## Alerts and Webhook Delivery
 
 When a credit line transitions into `MarginCall` or `Liquidation`, the monitor fires a `margin_call` alert via `@ballast/observability`. Alerts are logged to stdout and posted as JSON to `ALERT_WEBHOOK_URL` (if configured).
