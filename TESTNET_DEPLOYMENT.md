@@ -113,6 +113,45 @@ scripts/e2e-liquidation.sh testnet
 scripts/e2e-repo-margin.sh testnet
 ```
 
+## Verifying a deployment
+
+`scripts/verify-deployment.sh [network]` checks that a deployment is wired the way the deploy scripts left it. It is
+read-only: every call is simulated, nothing is submitted and no funded account is needed, so it is safe to run at any
+time, including against a deployment you did not make. It reads `.env.<network>-deploy` (the file `deploy.sh` writes) and
+exits 1 if any check fails.
+
+```
+scripts/verify-deployment.sh testnet                       # after scripts/deploy.sh testnet
+VERIFY_DEPLOY_FILE=./my-deploy.env scripts/verify-deployment.sh testnet   # any other deploy file
+```
+
+It prints `OK`, `FAIL` or `SKIP` per check. What it covers:
+
+- all six contract ids exist on the network;
+- the Registry and PriceGuard hold the five roles in the deploy file, the Registry is not paused, and RWA1 is
+  registered with the values `deploy.sh` set;
+- PriceGuard has RWA1's bands and staleness window (`PRICE_MAX_STALENESS_S`, default 46800), requires a signed NAV,
+  holds the price publisher's attestor key and the `RWA1` asset code, allows the `redstone` source, and
+  `guarded_price` is `Ok`;
+- ExitDesk uses the deployment's TUSD, has RWA1 enabled with the spread and caps from `configure-desks.sh`, reads this
+  PriceGuard, holds a float, is not paused for exits, and returns a quote for 1 RWA1;
+- RepoDvp has the 86400 s cure window, RWA1 enabled and configured, and is not paused for repos.
+
+`guarded_price is Ok` only passes while something is publishing prices (`pnpm dev`, or the price-guard service), because
+the guard goes `Degraded` once its readings are older than the staleness window. A `FAIL` there on an otherwise correct
+deployment means the publisher is not running, not that the wiring is wrong. The ExitDesk quote needs the same fresh
+price.
+
+A `SKIP` means the deployed contract has no such function: it was built from an older version of `contracts/` than the
+script. It is not counted as a failure. Not checked, because no contract exposes a getter for it: CreditLine's asset
+config, its PledgeVault and its roles, PledgeVault's asset config, gateway and roles, ExitDesk's and RepoDvp's roles,
+and the cash token RepoDvp was given. The list is in the script's header.
+
+To check the deployment documented above without having deployed it, write a deploy file from the tables on this page
+(`ADMIN`, `PAUSER`, `KEEPER`, `PRICE_PUBLISHER`, `RISK`, `RWA_ISSUER`, `RWA_SAC`, `USDC_SAC` and the six `*_CID`
+values: `REGISTRY_CID`, `PRICE_GUARD_CID`, `PLEDGE_VAULT_CID`, `CREDIT_LINE_CID`, `EXIT_DESK_CID`, `REPO_DVP_CID`)
+and point `VERIFY_DEPLOY_FILE` at it.
+
 `scripts/redeploy-price-guard.sh` swaps just the `PriceGuard` on an existing deployment and points
 everything that reads it at the new one.
 

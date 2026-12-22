@@ -51,8 +51,24 @@
 //! ceilings (tracked per borrower in contract storage, added on settle, released on
 //! `unwind`/`default_close`), with the allowance expiry never shortened below what an
 //! earlier-settled trade still needs. A non-borrower `unwind` consumes its own trade's share of
-//! that sum via `transfer_from`; a defaulted trade's unconsumed share stays in the live
-//! allowance only until the next settle re-approves the accurate sum or the allowance expires.
+//! that sum via `transfer_from`.
+//!
+//! What is left of that allowance when a trade closes depends on who signed the closing call
+//! (#843):
+//!
+//! - A **borrower-signed `unwind`** shrinks the live allowance to the sum still owed on the
+//!   borrower's other settled trades, so it is zero when this was the last one. The borrower signs
+//!   the call, so this contract may `approve` on their behalf, as `accept_and_settle` does.
+//! - A **lender or keeper `unwind`** spends only what the trade owed, and the borrower did not
+//!   sign, so whatever the ceiling exceeded that by stays in the live allowance.
+//! - **`default_close` and `default_at_maturity`** are signed by the keeper or the lender, so the
+//!   defaulted trade's whole share stays in the live allowance.
+//!
+//! In the last two cases the leftover can only be spent by `unwind` of a `Settled` trade, which is
+//! why it is not an immediate loss, and it ends when the next settle re-approves the accurate sum,
+//! when the borrower unwinds a trade themselves, or when the allowance expires (at most about a
+//! week past maturity). The borrower can also clear it at any time with `approve` on the USDC
+//! token.
 //!
 //! **Margin default path (PRD §5 Phase 3 "Fail path"):**
 //! If the cash borrower has not cured an outstanding margin call by `cure_deadline`, the trade
@@ -544,6 +560,31 @@ fn release_borrower_due(env: &Env, trade: &RepoTrade) {
     let remaining = (read_borrower_due(env, &trade.cash_borrower) - ceiling).max(0);
     let expiry = read_borrower_due_expiry(env, &trade.cash_borrower);
     write_borrower_due(env, &trade.cash_borrower, remaining, expiry);
+}
+
+/// After the borrower closed a trade by signing `unwind`, cuts the borrower's live USDC allowance
+/// to the leg-2 sum still owed on their other settled trades (zero if none), so the ceiling that
+/// covered this trade does not stay spendable for up to a week (#843).
+///
+/// Only the borrower's own signature allows this, which is why `unwind` by the lender or keeper
+/// and both default paths leave the allowance as it is. The `approve` is a nested call the
+/// borrower authorizes, so its arguments must come out the same when the transaction is simulated
+/// and when it executes: the amount is the tracked sum and the expiry is the one recorded at
+/// settlement, never one computed from the current ledger.
+///
+/// An allowance that has already expired is worth zero, and the token refuses to approve a
+/// positive amount that expires in the past, so it is left alone; otherwise a borrower with a
+/// stale record could not unwind at all.
+fn shrink_leg2_allowance(env: &Env, usdc_client: &token::Client, borrower: &Address, expiry: u32) {
+    if expiry < env.ledger().sequence() {
+        return;
+    }
+    usdc_client.approve(
+        borrower,
+        &env.current_contract_address(),
+        &read_borrower_due(env, borrower),
+        &expiry,
+    );
 }
 
 fn allowance_expiry(env: &Env, seconds_ahead: u64, grace_ledgers: u32) -> u32 {
@@ -1211,6 +1252,8 @@ impl RepoDvp {
         let total_due = total_due(&trade, settled_at);
 
         let usdc_client = token::Client::new(&env, &read_usdc(&env));
+        // Read before `release_borrower_due`, which forgets the expiry once nothing is owed.
+        let leg2_expiry = read_borrower_due_expiry(&env, &trade.cash_borrower);
         if caller == trade.cash_borrower {
             usdc_client.transfer(
                 &trade.cash_borrower,
@@ -1238,6 +1281,9 @@ impl RepoDvp {
         trade.status = RepoStatus::Unwound;
         write_trade(&env, &trade);
         release_borrower_due(&env, &trade);
+        if caller == trade.cash_borrower {
+            shrink_leg2_allowance(&env, &usdc_client, &trade.cash_borrower, leg2_expiry);
+        }
 
         env.events()
             .publish((symbol_short!("unwind"), id), total_due);

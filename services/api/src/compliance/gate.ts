@@ -16,6 +16,17 @@ export interface Hold {
   error: string;
 }
 
+/** The party's most recent sanctions screening, or undefined if it was never screened. */
+async function latestSanctionsCheck(db: Database, partyId: string) {
+  const [latest] = await db
+    .select()
+    .from(schema.complianceCheck)
+    .where(and(eq(schema.complianceCheck.partyId, partyId), eq(schema.complianceCheck.kind, "sanctions")))
+    .orderBy(desc(schema.complianceCheck.checkedAt))
+    .limit(1);
+  return latest;
+}
+
 export async function checkParty(
   db: Database,
   screener: SanctionsScreener,
@@ -28,12 +39,7 @@ export async function checkParty(
     return { status: 403, error: `compliance hold: KYB is ${party.kybStatus}` };
   }
 
-  const [latest] = await db
-    .select()
-    .from(schema.complianceCheck)
-    .where(and(eq(schema.complianceCheck.partyId, partyId), eq(schema.complianceCheck.kind, "sanctions")))
-    .orderBy(desc(schema.complianceCheck.checkedAt))
-    .limit(1);
+  const latest = await latestSanctionsCheck(db, partyId);
   // A `match` is never reused or aged out: it stays a hold until a person clears the party.
   if (latest?.result === "match") {
     return { status: 403, error: "compliance hold: sanctions screening needs review" };
@@ -100,4 +106,48 @@ export async function checkParty(
     return { status: 403, error: "compliance hold: sanctions screening needs review" };
   }
   return null;
+}
+
+/** What `GET /v1/compliance/status` returns: the caller's standing, with no match details or list names. */
+export interface ComplianceStatus {
+  kybStatus: string;
+  sanctions: { result: "clear" | "match" | "none"; checkedAt: string | null };
+  /** False when `COMPLIANCE_ENFORCED=false`: the gate is off and every party is let through. */
+  enforced: boolean;
+  /** Whether the gate would let the party through on what is recorded now. */
+  allowed: boolean;
+  /**
+   * True when the next gated call screens the party again before deciding: KYB is approved, there is
+   * no match, and there is no clear screening younger than `SCREENING_TTL_MS`. That screening can
+   * still place a hold, or answer 503 if the list cannot be loaded.
+   */
+  screeningDue: boolean;
+}
+
+/**
+ * The party's compliance standing, read the way `checkParty` decides it. Unlike `checkParty` this
+ * never screens and never writes: a status read must not create `compliance_check` rows or fail
+ * because the sanctions list is down. Returns null for an unknown party.
+ */
+export async function readComplianceStatus(
+  db: Database,
+  partyId: string,
+  enforced: boolean,
+  now: Date = new Date(),
+): Promise<ComplianceStatus | null> {
+  const [party] = await db.select().from(schema.party).where(eq(schema.party.id, partyId)).limit(1);
+  if (!party) return null;
+
+  const latest = await latestSanctionsCheck(db, partyId);
+  const result = latest?.result === "match" ? "match" : latest?.result === "clear" ? "clear" : "none";
+  const held = party.kybStatus !== "approved" || result === "match";
+  const freshClear = result === "clear" && now.getTime() - latest!.checkedAt.getTime() < SCREENING_TTL_MS;
+
+  return {
+    kybStatus: party.kybStatus,
+    sanctions: { result, checkedAt: latest ? latest.checkedAt.toISOString() : null },
+    enforced,
+    allowed: !enforced || !held,
+    screeningDue: enforced && !held && !freshClear,
+  };
 }

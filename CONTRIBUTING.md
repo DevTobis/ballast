@@ -89,7 +89,7 @@ This is a pnpm + Turborepo monorepo:
 | `services/` | TypeScript backend services (`api`, `keeper`, `price-guard`, `issuer-gateway`, `indexer`, `ledger`, `margin-monitor`, `payout-hop`) |
 | `packages/` | Shared TypeScript packages (`db`, `domain-types`, `network-config`, `contract-clients`, `observability`, `operator-signing`) |
 | `apps/console/` | Borrower/lender web console (React) |
-| `scripts/` | Deploy (`deploy.sh`, `redeploy-price-guard.sh`, `deploy-mainnet-prices.sh`), local setup (`dev-setup.sh`), the e2e drills (`e2e-smoke.sh`, `e2e-services.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh`), and the no-mock CI gate (`check-no-mocks.sh`). See `scripts/README.md` |
+| `scripts/` | Deploy (`deploy.sh`, `redeploy-price-guard.sh`, `deploy-mainnet-prices.sh`), local setup (`dev-setup.sh`), the e2e drills (`e2e-smoke.sh`, `e2e-services.sh`, `e2e-liquidation.sh`, `e2e-repo-margin.sh`), the read-only deployment check (`verify-deployment.sh`), and the no-mock CI gate (`check-no-mocks.sh`). See `scripts/README.md` |
 | `deploy/` | Single-host production compose file and Caddyfile. See `deploy/README.md` |
 
 How the pieces fit together is in [`ARCHITECTURE.md`](ARCHITECTURE.md). Every service and package has
@@ -169,6 +169,40 @@ Comment on an issue before starting so two people do not do the same work. A PR 
 ## Per-surface checks
 
 Run the block for whatever you touched.
+
+### Secret scanning (all contributions)
+
+The **Secret scanning** CI job checks every commit introduced by a pull request. On pushes to
+`main` it scans the full history reachable from the pushed commit. Deleting a secret in a later
+commit still leaves it in history.
+
+To check locally, install [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)
+and run these commands from the repository root with a full clone. Here `upstream` is
+`DevTobis/ballast`. Use `origin` instead if you cloned that repository directly.
+
+```bash
+git fetch upstream main
+# Commits on your branch since it diverged from main
+gitleaks git --redact --ignore-gitleaks-allow --log-opts="--root --no-renames --remerge-diff upstream/main..HEAD" .
+# Full history of the current branch
+gitleaks git --redact --ignore-gitleaks-allow --log-opts="--root --no-renames --diff-merges=first-parent HEAD" .
+```
+
+For PRs with merges of more than two parents, CI also scans each such merge against its
+first parent because Git skips these merges with `--remerge-diff`.
+
+A clean scan exits with zero. If it fails, add `--verbose` locally to locate the finding and
+keep `--redact` enabled. Remove credentials from all affected commits before pushing. If a
+credential was exposed, arrange rotation immediately and follow [SECURITY.md](SECURITY.md)
+privately. Never paste secret values into a PR or issue.
+
+The Stellar rule flags 56-character seed-shaped strings, including synthetic examples.
+It skips `__fixtures__/` directories while built-in rules still check those fixtures. Ordinary
+test files are scanned. [Gitleaks' global exclusions](https://github.com/gitleaks/gitleaks/blob/v8.30.1/config/gitleaks.toml)
+apply to all rules, including the Stellar rule, so files such as `pnpm-lock.yaml` are skipped.
+CI ignores inline `gitleaks:allow` comments. For a verified false positive,
+propose the exact commit fingerprint in `.gitleaksignore` with a comment explaining why it is safe.
+Review changes to the workflow, scanner configuration and exceptions carefully.
 
 ### TypeScript (`services/`, `packages/`, `apps/console/`)
 
@@ -251,7 +285,7 @@ collateral).
 | `apps/console/` | TypeScript block; if the auth flow changed, also manually verify the Freighter connect flow in a browser |
 | Anything under `contracts/` | Rust block, and re-run `scripts/e2e-smoke.sh` if the change affects a call this repo's scripts exercise |
 | `packages/db/src/schema.ts` | TypeScript block + generate a migration |
-| A service's on-chain behaviour, `services/api` routes, or `@ballast/contract-clients` | TypeScript block, then `scripts/e2e-services.sh` against a running stack |
+| A service's on-chain behaviour, `services/api` routes, or `@ballast/contract-clients` | TypeScript block, then `scripts/e2e-services.sh` against a running stack. Which drill covers what: [`services/api/e2e/README.md`](services/api/e2e/README.md) |
 | A deploy or smoke script | Syntax-check with `bash -n`, then run it for real against `local` before opening the PR |
 
 ---

@@ -53,8 +53,10 @@ export type ApiKeyFailure =
   | "bad_signature"
   | "replayed";
 
+export type ApiKeyScope = "read" | "trade";
+
 export type ApiKeyResult =
-  | { ok: true; partyId: string; stellarAccount: string; keyId: string }
+  | { ok: true; partyId: string; stellarAccount: string; keyId: string; scope: ApiKeyScope }
   | { ok: false; reason: ApiKeyFailure };
 
 export interface SignedRequest {
@@ -110,7 +112,8 @@ export async function verifyApiKeyRequest(
     .update(schema.partyApiKey)
     .set({ lastUsedAt: new Date(nowMs) })
     .where(eq(schema.partyApiKey.id, key.id));
-  return { ok: true, partyId: key.partyId, stellarAccount: key.stellarAccount, keyId: key.keyId };
+  const scope: ApiKeyScope = key.scope === "read" ? "read" : "trade";
+  return { ok: true, partyId: key.partyId, stellarAccount: key.stellarAccount, keyId: key.keyId, scope };
 }
 
 export async function purgeExpiredNonces(db: Database, nowMs: number = Date.now()): Promise<void> {
