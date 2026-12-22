@@ -6,7 +6,7 @@
  * records that leg); this module does the *second* leg — operator G-account -> anchor G-account,
  * carrying whatever memo the anchor needs to route the deposit to the right customer.
  */
-import { Asset, Memo, Operation, TransactionBuilder, BASE_FEE, type Transaction } from "@stellar/stellar-sdk";
+import { Asset, Memo, Operation, TransactionBuilder, BASE_FEE, xdr, type Transaction } from "@stellar/stellar-sdk";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -127,6 +127,31 @@ export interface PayoutBooking {
   memo: string;
 }
 
+/** `txBadSeq` -> `tx_bad_seq`, the spelling Horizon and the Stellar docs use for result codes. */
+function snakeCase(name: string): string {
+  return name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+}
+
+/**
+ * Decodes the RPC's `errorResult` to its result code, e.g. `tx_bad_seq`, or `tx_failed (op_no_trust)`
+ * when an operation failed. An XDR that does not parse is returned as is, so the cause is never lost.
+ */
+export function describeTransactionResult(errorResultXdr: string): string {
+  let result: xdr.TransactionResultResult;
+  try {
+    result = xdr.TransactionResult.fromXdr(errorResultXdr, "base64").result;
+  } catch {
+    return `undecodable ${errorResultXdr}`;
+  }
+  if (result.type !== "txFailed") return snakeCase(result.type);
+  const opCodes = result.results.map((op) => {
+    if (op.type !== "opInner") return snakeCase(op.type);
+    // `paymentNoTrust` under operation type `payment` -> `op_no_trust`.
+    return `op${snakeCase(op.tr.value.type.slice(op.tr.type.length))}`;
+  });
+  return `${snakeCase(result.type)} (${opCodes.join(", ")})`;
+}
+
 /**
  * Checks that the first leg landed and paid the operator at least `amount` USDC, then builds a
  * classic (non-Soroban) payment operation from the operator G-account to `toAnchorAccount`,
@@ -205,9 +230,11 @@ export async function forwardPayout(
       )
       .setTimeout(30)
       .build();
-    ({ hash, status } = await signer.signAndSubmit(tx));
+    let errorResultXdr: string | undefined;
+    ({ hash, status, errorResultXdr } = await signer.signAndSubmit(tx));
     if (status === "ERROR") {
-      throw new Error(`payout-hop: anchor hop transaction submission failed (hash=${hash}, status=${status})`);
+      const result = errorResultXdr === undefined ? "" : `, result=${describeTransactionResult(errorResultXdr)}`;
+      throw new Error(`payout-hop: anchor hop transaction submission failed (hash=${hash}, status=${status}${result})`);
     }
   } catch (err) {
     await db
