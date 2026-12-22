@@ -1,6 +1,7 @@
 {
   "name": "ballast",
   "private": true,
+  "license": "MIT",
   "description": "Collateral and liquidity network for Stellar RWAs.",
   "engines": {
     "node": ">=22.12",

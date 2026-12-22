@@ -80,7 +80,13 @@ delivery is a POST with:
 A non-2xx answer is retried after 30s, 2m, 10m, 1h and 6h. After the sixth failed attempt the delivery is
 dead-lettered; see it under `GET /v1/webhooks/subscriptions/:id/deliveries` and requeue it with
 `POST /v1/webhooks/deliveries/:id/redeliver`. Delivery is at least once, so dedupe on
-`x-ballast-delivery`. Redirects are not followed, and URLs that resolve to private addresses are refused.
+`x-ballast-delivery`. Redirects are not followed, and URLs that resolve to a private or reserved address
+are refused. That covers every block of the IANA special-purpose IPv4 registry (loopback, private use,
+carrier-grade NAT, link-local, the TEST-NET documentation ranges, benchmarking, 6to4 relay, multicast and
+the reserved class E range) and the IPv6 forms that carry them, such as `::ffff:127.0.0.1`. A URL's port
+must be on the allowlist: `WEBHOOK_ALLOWED_PORTS` (comma-separated, e.g. `443,8443`), which defaults to
+443 only when `NODE_ENV=production` and to any port otherwise. A subscription (or a delivery) on another
+port is refused with `webhook URL port <n> is not allowed (allowed: …)`.
 
 An active subscription can be updated with `PATCH /v1/webhooks/subscriptions/:id` accepting optional `url` (re-validated against the private address filter) and `events`. Only the owning party can patch its subscription. The signing secret is retained unchanged and is omitted from the response.
 
@@ -98,6 +104,16 @@ refreshed every 12 hours, and screening fails closed (`503`) if no copy younger 
 A match records a `compliance_check`, writes `sanctions.match` to the audit log and holds the party
 until a person reviews it. This is a strict name and address screen, so it will miss spelling variants;
 it is a first control, not a substitute for a commercial screening provider.
+
+A name matches only as a whole: the same words in any order, ignoring case, punctuation and legal-form
+words (`Ltd`, `Corp`, ...), so a short alias such as `ETA` or `BNC` is screened but a party called
+`ETA Holdings` is not a match for it. A listed name is left out of the screen only when there is nothing
+to match on: no letters or digits, a word of one or two characters, digits alone, or a single generic
+word (`BANK`, `TRADING`, a name particle such as `ABU` or `AL`). Every load logs `sanctions list loaded`
+with the number of rows, of name keys screened, of names left out and why (`skippedByReason`), and of
+listings that have no name left to screen for (`entriesWithoutScreenedName`); `SanctionsList.skipped`
+lists the names themselves. On the OFAC files of 2026-12-17 this leaves 62 of about 44,000 names out;
+the earlier rule of at least five characters left out 943 and left 119 listings with no matchable name.
 
 KYB itself is a person's decision, made outside the API:
 
@@ -219,7 +235,7 @@ Possible statuses: `pending`, `settled`, `failed`, `expired`.
 Request amounts go through `positiveAmount` (string of digits only or safe positive integer parsed to `BigInt`).
 Zero, negative numbers, empty strings, hex strings, and unsafe floating-point numbers past `Number.MAX_SAFE_INTEGER` are rejected with 400.
 For fields where zero is legal (e.g. `repoTradeActionSchema.contractTradeId`), `nonNegativeAmount` is used.
-Responses that touch on-chain values serialise `BigInt` fields as plain integer-digit strings via `bigint-json.ts`.
+Responses that touch on-chain values serialise `BigInt` fields as plain integer-digit strings (see [The BigInt JSON serialiser](#the-bigint-json-serialiser)).
 Routes that return raw database rows (positions, reports, webhook payloads) return decimal strings
 instead. The two forms look different and must not be mixed without conversion.
 
@@ -280,8 +296,11 @@ decimalStringToScaled("123.4567890"); // 1234567890n
 
 ### The BigInt JSON serialiser
 
-`bigint-json.ts` installs `BigInt.prototype.toJSON` to emit every `BigInt` as its plain
-integer-digit string. This means `10000000n` becomes `"10000000"`, **not** `"1.0000000"`.
+`buildServer` sets a reply serializer (`serializeReply` in `bigint-json.ts`) that emits every `BigInt`
+as its plain integer-digit string. This means `10000000n` becomes `"10000000"`, **not** `"1.0000000"`.
+It works the same in production and under `app.inject`, and `BigInt.prototype` is not patched, so code
+that calls `JSON.stringify` itself on a value that may hold a `BigInt` must pass `bigintReplacer`
+(the CSV report does); without it `JSON.stringify` throws.
 Decimal strings appear only where routes return raw database rows without going through a `BigInt`.
 
 ### Credit-line endpoints

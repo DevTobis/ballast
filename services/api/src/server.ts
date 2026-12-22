@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "@ballast/db";
 import { ContractRejectedError } from "@ballast/contract-clients";
 import { isTransientRpcError } from "@ballast/network-config";
+import { createLogger } from "@ballast/observability";
 import { loadApiConfig, type ApiConfig } from "./config.js";
 import { registerAuth } from "./auth.js";
 import { getDb } from "./db.js";
@@ -28,6 +29,7 @@ import { registerReportRoutes } from "./routes/reports.js";
 import { registerPartyRoutes } from "./routes/parties.js";
 import { registerTxRoutes } from "./routes/tx.js";
 import { getOpenApiDocument } from "./openapi.js";
+import { serializeReply } from "./bigint-json.js";
 
 export interface BuildServerOptions {
   config?: ApiConfig;
@@ -64,6 +66,8 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     // A hop count (TRUST_PROXY=1) is accepted at runtime by Fastify but missing from its typings.
     trustProxy: (config.trustProxy ?? false) as boolean | string,
   });
+  // Before any plugin or route, so every context inherits it: on-chain amounts are bigints.
+  app.setReplySerializer(serializeReply);
 
   // Registered before auth: this is a pure JSON API (no HTML, so helmet's defaults are fine
   // as-is) that the console browser app calls cross-origin, so CORS must be locked to that one
@@ -137,7 +141,12 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   });
 
   registerAuth(app, config, db);
-  if (config.complianceEnforced) registerCompliance(app, db, options.screener ?? new OfacScreener());
+  if (config.complianceEnforced) {
+    // Fastify's own logger is off here (`logger: false`), so `app.log` would drop the load report.
+    const screeningLog = createLogger("api");
+    const defaultScreener = () => new OfacScreener({ log: (message, fields) => screeningLog.info(fields, message) });
+    registerCompliance(app, db, options.screener ?? defaultScreener());
+  }
 
   // GET /v1/assets and /v1/assets/:id/price are public per PRD §9 (no auth required to browse
   // supported assets/prices); everything else needs a resolved partyId.
