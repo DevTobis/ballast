@@ -68,7 +68,11 @@ export function RepoView() {
     <div className="flex flex-col gap-4">
       <ProposeForm assets={assets} onBuilt={setTx} />
 
-      {error && <p className="text-xs text-accent">ERROR: {error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-accent">
+          ERROR: {error}
+        </p>
+      )}
       {tx && (
         <XdrOutput
           key={tx.txHash}
@@ -81,7 +85,11 @@ export function RepoView() {
       )}
 
       <Panel title="Trades">
-        {loading && <p className="text-xs text-fg-dim">LOADING...</p>}
+        {loading && (
+          <p role="status" className="text-xs text-fg-dim">
+            LOADING...
+          </p>
+        )}
         {!loading && trades.length === 0 && <p className="text-xs text-fg-dim">No repo trades on this account.</p>}
         <div className="flex flex-col divide-y divide-line">
           {[...trades].reverse().map((trade) => {
@@ -139,7 +147,7 @@ export function RepoView() {
                         placeholder="add units"
                         inputMode="decimal"
                         aria-label="Units of collateral to add"
-                        className="w-24 border border-line bg-bg px-2 py-1 text-xs outline-none focus:border-fg"
+                        className="w-24 border border-line bg-bg px-2 py-1 text-xs outline-none focus:border-fg focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-fg"
                       />
                       <Button
                         disabled={busyId === trade.id || !topUps[trade.id]}
@@ -263,7 +271,11 @@ function ProposeForm({ assets, onBuilt }: { assets: AssetSummary[]; onBuilt: (tx
       <p className="mt-2 text-xs text-fg-dim">
         /// Signing the proposal authorizes the contract to pay the cash out of your wallet when the borrower accepts.
       </p>
-      {error && <p className="mt-2 text-xs text-accent">ERROR: {error}</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-xs text-accent">
+          ERROR: {error}
+        </p>
+      )}
     </Panel>
   );
 }

@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "@ballast/db";
 import { ContractRejectedError } from "@ballast/contract-clients";
 import { isTransientRpcError } from "@ballast/network-config";
+import { createLogger, type Logger } from "@ballast/observability";
 import { loadApiConfig, type ApiConfig } from "./config.js";
 import { registerAuth } from "./auth.js";
 import { getDb } from "./db.js";
@@ -26,8 +27,10 @@ import { registerRepoRoutes } from "./routes/repo.js";
 import { registerPositionRoutes } from "./routes/positions.js";
 import { registerReportRoutes } from "./routes/reports.js";
 import { registerPartyRoutes } from "./routes/parties.js";
+import { registerComplianceRoutes } from "./routes/compliance.js";
 import { registerTxRoutes } from "./routes/tx.js";
 import { getOpenApiDocument } from "./openapi.js";
+import { serializeReply } from "./bigint-json.js";
 
 export interface BuildServerOptions {
   config?: ApiConfig;
@@ -36,6 +39,11 @@ export interface BuildServerOptions {
   chain?: ChainGateway;
   /** Overridable for tests; defaults to the OFAC SDN screener when compliance is enforced. */
   screener?: SanctionsScreener;
+  /**
+   * Defaults to `createLogger("api")`. Fastify's own logger is disabled below, so `app.log.*` is a
+   * no-op: anything an operator needs to see has to go through this one.
+   */
+  logger?: Logger;
 }
 
 function sanitizeErrorMessage(message: unknown): string {
@@ -58,12 +66,15 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const db = options.db ?? getDb();
   const contracts = options.contracts ?? getContractClients();
   const chain = options.chain ?? getChainGateway();
+  const logger = options.logger ?? createLogger("api");
 
   const app = Fastify({
     logger: false,
     // A hop count (TRUST_PROXY=1) is accepted at runtime by Fastify but missing from its typings.
     trustProxy: (config.trustProxy ?? false) as boolean | string,
   });
+  // Before any plugin or route, so every context inherits it: on-chain amounts are bigints.
+  app.setReplySerializer(serializeReply);
 
   // Registered before auth: this is a pure JSON API (no HTML, so helmet's defaults are fine
   // as-is) that the console browser app calls cross-origin, so CORS must be locked to that one
@@ -137,7 +148,12 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   });
 
   registerAuth(app, config, db);
-  if (config.complianceEnforced) registerCompliance(app, db, options.screener ?? new OfacScreener());
+  if (config.complianceEnforced) {
+    // Fastify's own logger is off here (`logger: false`), so `app.log` would drop the load report.
+    const screeningLog = createLogger("api");
+    const defaultScreener = () => new OfacScreener({ log: (message, fields) => screeningLog.info(fields, message) });
+    registerCompliance(app, db, options.screener ?? defaultScreener());
+  }
 
   // GET /v1/assets and /v1/assets/:id/price are public per PRD §9 (no auth required to browse
   // supported assets/prices); everything else needs a resolved partyId.
@@ -190,7 +206,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         "services/api: ENABLE_DEV_LOGIN=true with NODE_ENV=production — dev-login has no proof of key ownership and must never run in production",
       );
     }
-    app.log.warn(
+    logger.warn(
       "services/api: ENABLE_DEV_LOGIN=true — /v1/auth/dev-login is active (no proof of Stellar key ownership). Never set this in production.",
     );
     registerDevAuthRoutes(app, db, config);
@@ -205,6 +221,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   registerRepoRoutes(app, db, contracts, chain);
   registerTxRoutes(app, db, chain, contracts);
   registerPartyRoutes(app, db);
+  registerComplianceRoutes(app, db, config);
   registerPositionRoutes(app, db);
   registerReportRoutes(app, db);
 

@@ -4,12 +4,17 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ballast
-      POSTGRES_PASSWORD: ballast
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ballast}
       POSTGRES_DB: ballast
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
-      - ./.pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ballast -d ballast"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   # Local Stellar network (Core + Horizon + Soroban RPC) for integration testing.
   # Not needed to run unit tests; only for end-to-end contract deploy/invoke drills.
@@ -19,3 +24,6 @@ services:
     command: --local --enable-soroban-rpc
     ports:
       - "8000:8000"
+
+volumes:
+  pgdata:

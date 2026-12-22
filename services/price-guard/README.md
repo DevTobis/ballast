@@ -17,6 +17,19 @@ stores it in `price_snapshot`. The guarded value and status always come from the
 off-chain arithmetic. `Degraded` and `Halted` fire `price_degraded` / `price_halted` alerts. One failing
 source or asset does not stop the others.
 
+Each NAV reading is also checked against the asset's `navSchedule` (`navSchedule.ts`, UTC days, no holidays):
+
+| `navSchedule` | A NAV is overdue from |
+|---|---|
+| `daily` | the end of the day after the NAV's own day |
+| `weekday` | the end of the next weekday after it, so Friday's NAV is fine until the end of Monday |
+| `continuous` | one hour after it |
+| anything else | the `daily` rule, and the alert names the unknown value |
+
+An overdue NAV fires `price_degraded` with `source: "issuer NAV"` and is stored with
+`price_observation.stale = true`. A NAV more than a day old that the schedule explains (a weekday fund over
+the weekend) is not alerted: it is logged at info as `expected stale (weekend)`.
+
 Issuers do not sign NAV, so the price-publisher key signs each NAV reading itself over
 `ballast-nav-v1:<contract>:<assetCode>:<ts>:<value>` (`navAttestor.ts`), where `<contract>` is the
 PriceGuard's `C...` id, so a signature only verifies on that deployment and for that asset (#90), and checks the signature against its own public key before
@@ -126,6 +139,7 @@ The smoke test requires:
 - `src/adapters/`: `spikoNavAdapter.ts`, `etherfuseNavAdapter.ts`, `redstoneAdapter.ts`, `registry.ts`,
   `liveNavShared.ts` (10s timeout, one retry on network error, none on HTTP error).
 - `src/navAttestor.ts`, `src/navSignature.ts`: NAV message format and Ed25519 check; keep it identical to the contract's.
+- `src/navSchedule.ts`: when a NAV is overdue under the asset's `navSchedule`.
 - `src/scaled.ts`: decimal string to and from 1e7 integers. `src/smoke.ts`, `src/seedShadow.ts`: the two scripts.
 
 ## Precision and scaling
@@ -175,7 +189,8 @@ and `__fixtures__`; `src` has no mock mode.
 
 - Price EUR or GBP share classes, or Franklin NAV.
 - Fill `price_snapshot.ledger`; it always writes `0`. A code comment says the indexer fills it in, but nothing in `services/indexer/src` references `price_snapshot`.
-- Compute the guarded price or decide staleness: that is the contract's.
+- Compute the guarded price or decide on-chain staleness: that is the contract's. The `navSchedule` check
+  only alerts and marks the observation row; it never changes what is published.
 
 ## Operator Note: Archived State Recovery
 

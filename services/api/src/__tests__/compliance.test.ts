@@ -5,13 +5,14 @@ import type { ApiConfig } from "../config.js";
 import type { ContractClients } from "../contract-clients.js";
 import { SCREENING_TTL_MS, checkParty } from "../compliance/gate.js";
 import { OfacScreener, ScreeningUnavailableError, type SanctionsScreener } from "../compliance/screener.js";
-import { SanctionsList, nameKey, parseCsv } from "../compliance/sanctionsList.js";
+import { SanctionsList, nameKey, parseCsv, skipReason } from "../compliance/sanctionsList.js";
 import { buildServer } from "../server.js";
 import { signSessionToken } from "../session-token.js";
 import { createFakeDb } from "./fake-db.js";
 
-// Three real rows from OFAC's SDN.CSV (a Cuban bank with an a.k.a., the Lazarus Group with its
-// published ETH addresses, an individual) and two from ALT.CSV, copied verbatim.
+// Six real rows from OFAC's SDN.CSV (a Cuban bank with an a.k.a., the Lazarus Group with its
+// published ETH addresses, an individual, the Basque group ETA, a North Korean company known as
+// KOTI CORP, a fishing vessel called ZEUS) and two from ALT.CSV, copied verbatim.
 const fixture = (name: string) => readFileSync(new URL(`../compliance/__fixtures__/${name}`, import.meta.url), "utf8");
 const SDN = fixture("sdn-sample.csv");
 const ALT = fixture("alt-sample.csv");
@@ -24,6 +25,55 @@ describe("parseCsv", () => {
       ["x", 'y "q" z', ""],
       ["", "", ""],
     ]);
+  });
+
+  it("returns [] for an empty string", () => {
+    expect(parseCsv("")).toEqual([]);
+  });
+
+  it("parses a single row without a trailing newline", () => {
+    expect(parseCsv('123,"ACME CORP",-0-')).toEqual([["123", "ACME CORP", "-0-"]]);
+  });
+
+  it("handles lone CR (\\r) line terminators", () => {
+    expect(parseCsv("1,alpha\r2,beta\r")).toEqual([
+      ["1", "alpha"],
+      ["2", "beta"],
+    ]);
+  });
+
+  it("keeps a quoted field containing a newline as one field", () => {
+    expect(parseCsv('1,"line one\nline two",end\n2,ok,done')).toEqual([
+      ["1", "line one\nline two", "end"],
+      ["2", "ok", "done"],
+    ]);
+  });
+
+  it("tolerates a leading UTF-8 BOM in the first cell's id", () => {
+    const rows = parseCsv('\uFEFF306,"BANCO NACIONAL DE CUBA",-0-');
+    expect(rows).toEqual([["\uFEFF306", "BANCO NACIONAL DE CUBA", "-0-"]]);
+    expect(rows[0][0].replace(/^\uFEFF/, "")).toBe("306");
+  });
+
+  it("drops trailing blank lines", () => {
+    expect(parseCsv("a,b\nc,d\n\n\r\n")).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+  });
+
+  it("preserves -0- fields in parseCsv", () => {
+    expect(parseCsv("42,-0-,-0-")).toEqual([["42", "-0-", "-0-"]]);
+  });
+
+  it("parses 50k rows in under 1 second", () => {
+    const row = '100001,"EXAMPLE ENTITY NAME",-0-,"Individual",-0-,-0-,-0-,-0-,-0-,-0-,-0-,-0-\n';
+    const big = row.repeat(50_000);
+    const start = performance.now();
+    const parsed = parseCsv(big);
+    const elapsedMs = performance.now() - start;
+    expect(parsed).toHaveLength(50_000);
+    expect(elapsedMs).toBeLessThan(1000);
   });
 });
 
@@ -60,6 +110,111 @@ describe("SanctionsList on real OFAC rows", () => {
   });
 });
 
+describe("skipReason", () => {
+  it.each([
+    ["ETA", undefined],
+    ["BNC", undefined],
+    ["IRGC", undefined],
+    ["ZTE", undefined],
+    ["M23", undefined],
+    ["3MG", undefined],
+    ["KOTI", undefined],
+    ["NATIONAL BANK", undefined], // a phrase of generic words is still a name
+    ["BANK TRADING", undefined],
+    ["AB CD", undefined], // the shortest phrase that is screened is five characters
+    ["AB C", "too-short"],
+    ["", "no-name"],
+    ["O", "too-short"],
+    ["AL", "too-short"],
+    ["IG", "too-short"],
+    ["27", "too-short"],
+    ["11420", "too-short"],
+    ["EL M", "too-short"],
+    ["1 P", "too-short"],
+    ["AQ S", "too-short"],
+    ["ABU", "generic"],
+    ["BEN", "generic"],
+    ["BANK", "generic"],
+    ["TRADING", "generic"],
+    ["TRUST", "generic"],
+    ["TECHNOLOGY", "generic"],
+  ])("%j is %s", (key, reason) => expect(skipReason(key)).toBe(reason));
+});
+
+describe("short and generic listed names", () => {
+  const list = new SanctionsList(SDN, ALT);
+
+  it("screens the short aliases and short names the old five-character floor dropped", () => {
+    // 'BNC' is an a.k.a. in the remarks of a row that was already in the fixture.
+    expect(list.screen({ legalName: "BNC" })).toEqual([{ type: "name", listed: "BNC", entNum: "306" }]);
+    // 'ETA' is an a.k.a. of EUZKADI TA ASKATASUNA.
+    expect(list.screen({ legalName: "ETA" })).toEqual([{ type: "name", listed: "ETA", entNum: "4693" }]);
+    expect(list.screen({ legalName: "Euzkadi ta Askatasuna" }).map((m) => m.entNum)).toEqual(["4693"]);
+    // KOTI CORP's only name is four letters once the legal form is set aside.
+    expect(list.screen({ legalName: "Koti Corp" })).toEqual([{ type: "name", listed: "KOTI CORP", entNum: "23785" }]);
+    expect(list.screen({ legalName: "KOTI Ltd" }).map((m) => m.entNum)).toEqual(["23785"]);
+    // A vessel's name is its listing.
+    expect(list.screen({ legalName: "Zeus" })).toEqual([{ type: "name", listed: "ZEUS", entNum: "23428" }]);
+  });
+
+  it("still needs the whole name: a short key does not match a longer name that contains it", () => {
+    expect(list.screen({ legalName: "ETA Holdings" })).toEqual([]);
+    expect(list.screen({ legalName: "Zeus Marine Services Group" })).toEqual([]);
+    expect(list.screen({ legalName: "Bnc Capital" })).toEqual([]);
+  });
+
+  it("leaves nothing out of the real sample rows", () => {
+    expect(list.skipped).toEqual([]);
+    expect(list.entriesWithoutScreenedName).toEqual([]);
+  });
+
+  // Synthetic rows (the ids are not OFAC's): what a list with unusable names looks like.
+  const row = (entNum: string, name: string, remarks = "-0- ") =>
+    `${entNum},"${name}",-0- ,"TEST",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,${remarks.startsWith('"') || remarks === "-0- " ? remarks : `"${remarks}"`}`;
+  const synthetic = new SanctionsList(
+    [
+      row("900001", "BANK"),
+      row("900002", "TRADING CO"),
+      row("900003", "REAL NAME LTD", "a.k.a. 'AL'; a.k.a. 'ABU'; a.k.a. '27'; a.k.a. 'NATIONAL BANK'; a.k.a. 'EL M'"),
+      row("900004", "OK"),
+      row("900005", "---"),
+    ].join("\n"),
+    "900001,1,\"aka\",\"TRUST\",-0- \n900002,2,\"aka\",\"ZTE Corp\",-0- ",
+  );
+
+  it("lists every name it leaves out, with the listing it belongs to and why", () => {
+    expect(synthetic.skipped).toEqual([
+      { name: "BANK", key: "BANK", entNum: "900001", reason: "generic" },
+      { name: "TRADING CO", key: "TRADING", entNum: "900002", reason: "generic" },
+      { name: "AL", key: "AL", entNum: "900003", reason: "too-short" },
+      { name: "ABU", key: "ABU", entNum: "900003", reason: "generic" },
+      { name: "27", key: "27", entNum: "900003", reason: "too-short" },
+      { name: "EL M", key: "EL M", entNum: "900003", reason: "too-short" },
+      { name: "OK", key: "OK", entNum: "900004", reason: "too-short" },
+      { name: "---", key: "", entNum: "900005", reason: "no-name" },
+      { name: "TRUST", key: "TRUST", entNum: "900001", reason: "generic" },
+    ]);
+  });
+
+  it("does not let a generic one-word name match every party that shares the word", () => {
+    for (const legalName of ["Bank", "Bank Ltd", "Trading", "Trading Co", "Trust", "Al", "Abu", "27", "OK"]) {
+      expect(synthetic.screen({ legalName }), legalName).toEqual([]);
+    }
+  });
+
+  it("still screens a phrase of generic words and a short alias that is not generic", () => {
+    expect(synthetic.screen({ legalName: "National Bank" }).map((m) => m.entNum)).toEqual(["900003"]);
+    expect(synthetic.screen({ legalName: "ZTE Corp" }).map((m) => m.entNum)).toEqual(["900002"]);
+    expect(synthetic.screen({ legalName: "ZTE" }).map((m) => m.entNum)).toEqual(["900002"]);
+  });
+
+  it("names the listings that have no name it can screen for", () => {
+    // 900001 and 900004, 900005 have nothing usable; 900002 has ZTE Corp, 900003 has two usable names.
+    expect(synthetic.entriesWithoutScreenedName.sort()).toEqual(["900001", "900004", "900005"]);
+    expect(synthetic.screenedKeys).toBe(3);
+  });
+});
+
 describe("OfacScreener", () => {
   const filler = Array.from({ length: 1200 }, (_, i) => `${100000 + i},"FILLER ENTITY ${i}",-0- ,"TEST",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- `).join("\n");
   const bigSdn = `${filler}\n${SDN}`;
@@ -93,6 +248,29 @@ describe("OfacScreener", () => {
     await expect(screener.screen({ legalName: "Banco Nacional de Cuba" })).resolves.toMatchObject({ matches: [expect.anything()] });
     now = 11_000;
     await expect(screener.screen({ legalName: "x" })).rejects.toBeInstanceOf(ScreeningUnavailableError);
+  });
+
+  it("reports at every load how many listed names were left out of the screen", async () => {
+    let now = 0;
+    const odd = '900001,"BANK",-0- ,"TEST",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,"a.k.a. \'AL\'"\n900002,"IG",-0- ,"TEST",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ';
+    const fetchImpl = (async (url: string) => respond(url.includes("ALT") ? ALT : `${bigSdn}\n${odd}`)) as unknown as typeof fetch;
+    const log = vi.fn();
+    const screener = new OfacScreener({ fetchImpl, now: () => now, refreshMs: 1000, log, sdnUrl: "https://x/SDN.CSV", altUrl: "https://x/ALT.CSV" });
+
+    await screener.screen({ legalName: "x" });
+    await screener.screen({ legalName: "x" });
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith("sanctions list loaded", {
+      entries: 1200 + 6 + 2,
+      screenedKeys: expect.any(Number),
+      skippedNames: 3,
+      skippedByReason: { "no-name": 0, "too-short": 2, generic: 1 },
+      entriesWithoutScreenedName: 2,
+    });
+
+    now = 1500;
+    await screener.screen({ legalName: "x" });
+    expect(log).toHaveBeenCalledTimes(2);
   });
 
   it("fails closed when the list has never loaded, and rejects a truncated download", async () => {
@@ -291,5 +469,65 @@ describe("compliance in front of the routes", () => {
     // borrower still passes through the gate (the caller's "clear" is reused for the TTL, so the
     // screener runs once for the first party looked up).
     expect(screen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SanctionsList parsing variants", () => {
+  // Synthetic rows (the ids and addresses are not OFAC's), in SDN.CSV's 12-column layout with remarks last.
+  const row = (entNum: string, name: string, remarks: string) =>
+    `${entNum},${name},-0- ,"TEST",-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,-0- ,"${remarks}"`;
+  const XBT = "1TestXbtAddressOne111111111111111";
+  const ETH = "0x00000000000000000000000000000000000000Aa";
+  const SHARED = "1TestSharedAddress22222222222222";
+  const SDN_ROWS = [
+    row("900001", '"ORANGE RIVER HOLDINGS"', "f.k.a. 'BLUE HARBOUR MARITIME'; n.k.a. 'GREEN DELTA VENTURES'."),
+    row("900002", '"KESTREL WALLET OPERATORS"', `Digital Currency Address - XBT ${XBT}; alt. Digital Currency Address - ETH ${ETH};`),
+    row("", '"ORPHAN LISTING NAME"', "a.k.a. 'ORPHAN ALIAS NAME'."),
+    row("900004", "-0- ", `a.k.a. 'NAMELESS ALIAS NAME'; Digital Currency Address - XBT 1TestNamelessAddress3333333333;`),
+    row("900005", '"FIRST SHARED HOLDER"', `Digital Currency Address - XBT ${SHARED};`),
+    row("900006", '"SECOND SHARED HOLDER"', `Digital Currency Address - XBT ${SHARED};`),
+  ];
+  const ALT_ROWS = ['900001,1,"aka",-0- ,-0- ', '900001,2,"fka",-0-,-0- '].join("\n");
+  const list = new SanctionsList(SDN_ROWS.join("\n"), ALT_ROWS);
+
+  it("matches f.k.a. and n.k.a. names in the remarks, not only a.k.a.", () => {
+    expect(list.screen({ legalName: "Blue Harbour Maritime" })).toEqual([
+      { type: "name", listed: "BLUE HARBOUR MARITIME", entNum: "900001" },
+    ]);
+    expect(list.screen({ legalName: "Green Delta Ventures" })).toEqual([
+      { type: "name", listed: "GREEN DELTA VENTURES", entNum: "900001" },
+    ]);
+  });
+
+  it("indexes every digital-currency address in one remark, the alt. ones included", () => {
+    expect(list.screen({ stellarAccounts: [XBT, ETH.toLowerCase()] })).toEqual([
+      { type: "address", listed: `XBT ${XBT}`, entNum: "900002" },
+      { type: "address", listed: `ETH ${ETH}`, entNum: "900002" },
+    ]);
+  });
+
+  it("matches nothing for an ALT.CSV row whose alias is -0-", () => {
+    // clean() turns -0- into "", and addName drops keys under 5 characters, so this cannot fail on its own.
+    expect(list.screen({ legalName: "-0-" })).toEqual([]);
+    expect(list.screen({ legalName: "0" })).toEqual([]);
+    expect(list.screen({ legalName: "Orange River Holdings" }).map((m) => m.entNum)).toEqual(["900001"]);
+  });
+
+  it("skips an SDN row with no entNum or no name, remarks included", () => {
+    expect(list.screen({ legalName: "Orphan Listing Name" })).toEqual([]);
+    expect(list.screen({ legalName: "Orphan Alias Name" })).toEqual([]);
+    expect(list.screen({ legalName: "Nameless Alias Name" })).toEqual([]);
+    expect(list.screen({ stellarAccounts: ["1TestNamelessAddress3333333333"] })).toEqual([]);
+  });
+
+  it("keeps the later listing when two entNums publish the same address", () => {
+    // The address map holds one listing per address, so the row that comes last in SDN.CSV wins.
+    expect(list.screen({ stellarAccounts: [SHARED] })).toEqual([
+      { type: "address", listed: `XBT ${SHARED}`, entNum: "900006" },
+    ]);
+  });
+
+  it("counts every SDN row in entries, the skipped ones too", () => {
+    expect(list.entries).toBe(SDN_ROWS.length);
   });
 });
