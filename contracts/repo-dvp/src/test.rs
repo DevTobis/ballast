@@ -2326,6 +2326,208 @@ mod sac {
         assert!(MockTokenClient::new(&h.env, &h.usdc).allowance(&h.cash_lender, &h.repo) >= 1_000);
         assert_eq!(RepoDvpClient::new(&h.env, &h.repo).trade(&id).status, RepoStatus::Proposed);
     }
+    /// PRD §8 invariant 8: issuer controls stay intact (#1280). The RWA's issuer has
+    /// AUTH_REQUIRED and AUTH_REVOCABLE set, and USDC's issuer AUTH_REVOCABLE, so each leg
+    /// runs through the real SAC authorisation check rather than a mock token.
+    mod issuer_auth {
+        use super::*;
+        use soroban_sdk::testutils::{IssuerFlags, StellarAssetIssuer};
+
+        const UNITS: i128 = 100 * PRICE_SCALE;
+        const CASH: i128 = 90 * PRICE_SCALE;
+
+        /// A SAC whose issuer carries `flags`, set before anyone holds a balance.
+        fn regulated_asset(env: &Env, flags: &[IssuerFlags]) -> (Address, StellarAssetIssuer) {
+            let sac = env.register_stellar_asset_contract_v2(Address::generate(env));
+            for flag in flags {
+                sac.issuer().set_flag(*flag);
+            }
+            (sac.address(), sac.issuer())
+        }
+
+        /// `setup_sac`, with its two SACs swapped for regulated ones. The borrower is authorised
+        /// for the RWA and holds the collateral; the lender holds the cash. The repo contract
+        /// is not yet authorised for the RWA.
+        fn setup_regulated() -> Harness {
+            let mut h = setup_sac();
+            let (rwa, _) = regulated_asset(
+                &h.env,
+                &[IssuerFlags::RequiredFlag, IssuerFlags::RevocableFlag],
+            );
+            let (usdc, _) = regulated_asset(&h.env, &[IssuerFlags::RevocableFlag]);
+            let repo = RepoDvpClient::new(&h.env, &h.repo);
+            repo.set_usdc(&h.admin, &usdc);
+            repo.configure_asset(
+                &h.admin,
+                &rwa,
+                &h.price_guard,
+                &500u32,
+                &MarginThresholds {
+                    warning_bps: 7_000,
+                    margin_call_bps: 8_000,
+                    liquidation_bps: 9_500,
+                },
+                &1_000_000_000_000i128,
+                &(30 * 24 * 3_600u64),
+            );
+            MockPriceGuardClient::new(&h.env, &h.price_guard).set_price(
+                &rwa,
+                &PRICE_SCALE,
+                &PriceStatus::Ok,
+                &h.env.ledger().timestamp(),
+            );
+            h.rwa = rwa;
+            h.usdc = usdc;
+
+            let rwa_admin = token::StellarAssetClient::new(&h.env, &h.rwa);
+            rwa_admin.set_authorized(&h.cash_borrower, &true);
+            rwa_admin.mint(&h.cash_borrower, &UNITS);
+            token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_lender, &CASH);
+            h
+        }
+
+        /// The SAC's own `BalanceDeauthorizedError`, so a revert for any other reason fails the
+        /// test instead of passing it.
+        fn assert_deauthorized<T: core::fmt::Debug, E: core::fmt::Debug>(
+            result: Result<T, Result<soroban_sdk::Error, E>>,
+        ) {
+            match result {
+                Err(Ok(error)) => assert_eq!(error, soroban_sdk::Error::from_contract_error(11)),
+                other => panic!("expected the SAC to refuse a deauthorised balance, got {other:?}"),
+            }
+        }
+
+        fn set_rwa_auth(h: &Harness, holder: &Address, authorized: bool) {
+            token::StellarAssetClient::new(&h.env, &h.rwa).set_authorized(holder, &authorized);
+        }
+
+        fn set_usdc_auth(h: &Harness, holder: &Address, authorized: bool) {
+            token::StellarAssetClient::new(&h.env, &h.usdc).set_authorized(holder, &authorized);
+        }
+
+        /// (borrower RWA, contract RWA, borrower USDC, lender USDC)
+        fn balances(h: &Harness) -> (i128, i128, i128, i128) {
+            let rwa = token::Client::new(&h.env, &h.rwa);
+            let usdc = token::Client::new(&h.env, &h.usdc);
+            (
+                rwa.balance(&h.cash_borrower),
+                rwa.balance(&h.repo),
+                usdc.balance(&h.cash_borrower),
+                usdc.balance(&h.cash_lender),
+            )
+        }
+
+        /// A settled one-hour trade, with the borrower holding the interest for leg 2.
+        fn settled(h: &Harness) -> u64 {
+            set_rwa_auth(h, &h.repo, true);
+            let id = propose(h, UNITS, CASH, 500, h.env.ledger().timestamp() + 3_600);
+            let repo = RepoDvpClient::new(&h.env, &h.repo);
+            repo.accept_and_settle(&h.cash_borrower, &id);
+            let trade = repo.trade(&id);
+            let interest = total_due(&trade, trade.settled_at.unwrap()) - CASH;
+            token::StellarAssetClient::new(&h.env, &h.usdc).mint(&h.cash_borrower, &interest);
+            h.env.ledger().set_timestamp(trade.maturity_at);
+            id
+        }
+
+        #[test]
+        fn accept_and_settle_reverts_until_the_issuer_authorises_the_repo_contract() {
+            let h = setup_regulated();
+            let repo = RepoDvpClient::new(&h.env, &h.repo);
+            let id = propose(&h, UNITS, CASH, 500, h.env.ledger().timestamp() + 3_600);
+            let before = balances(&h);
+
+            // AUTH_REQUIRED: the contract has never been authorised, so it cannot take the
+            // collateral, and neither leg moves.
+            assert_deauthorized(repo.try_accept_and_settle(&h.cash_borrower, &id));
+            assert_eq!(balances(&h), before);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Proposed);
+
+            set_rwa_auth(&h, &h.repo, true);
+            repo.accept_and_settle(&h.cash_borrower, &id);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Settled);
+            assert_eq!(balances(&h), (0, UNITS, CASH, 0));
+        }
+
+        #[test]
+        fn accept_and_settle_reverts_while_the_borrower_is_deauthorised() {
+            let h = setup_regulated();
+            set_rwa_auth(&h, &h.repo, true);
+            let repo = RepoDvpClient::new(&h.env, &h.repo);
+            let id = propose(&h, UNITS, CASH, 500, h.env.ledger().timestamp() + 3_600);
+            let before = balances(&h);
+
+            set_rwa_auth(&h, &h.cash_borrower, false);
+            assert_deauthorized(repo.try_accept_and_settle(&h.cash_borrower, &id));
+            assert_eq!(balances(&h), before);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Proposed);
+
+            set_rwa_auth(&h, &h.cash_borrower, true);
+            repo.accept_and_settle(&h.cash_borrower, &id);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Settled);
+        }
+
+        #[test]
+        fn accept_and_settle_reverts_while_the_borrower_cannot_receive_the_cash() {
+            let h = setup_regulated();
+            set_rwa_auth(&h, &h.repo, true);
+            let repo = RepoDvpClient::new(&h.env, &h.repo);
+            let id = propose(&h, UNITS, CASH, 500, h.env.ledger().timestamp() + 3_600);
+            let before = balances(&h);
+
+            // The collateral leg alone would succeed; the cash leg to the borrower must not
+            // land, and the collateral leg is rolled back with it.
+            set_usdc_auth(&h, &h.cash_borrower, false);
+            assert_deauthorized(repo.try_accept_and_settle(&h.cash_borrower, &id));
+            assert_eq!(balances(&h), before);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Proposed);
+
+            set_usdc_auth(&h, &h.cash_borrower, true);
+            repo.accept_and_settle(&h.cash_borrower, &id);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Settled);
+        }
+
+        #[test]
+        fn unwind_reverts_while_the_borrower_cannot_take_the_collateral_back() {
+            let h = setup_regulated();
+            let id = settled(&h);
+            let repo = RepoDvpClient::new(&h.env, &h.repo);
+            let before = balances(&h);
+
+            set_rwa_auth(&h, &h.cash_borrower, false);
+            assert_deauthorized(repo.try_unwind(&h.cash_lender, &id));
+            assert_eq!(balances(&h), before);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Settled);
+
+            set_rwa_auth(&h, &h.cash_borrower, true);
+            repo.unwind(&h.cash_lender, &id);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Unwound);
+            assert_eq!(balances(&h).0, UNITS);
+        }
+
+        #[test]
+        fn unwind_reverts_while_the_contract_or_the_lender_is_deauthorised() {
+            let h = setup_regulated();
+            let id = settled(&h);
+            let repo = RepoDvpClient::new(&h.env, &h.repo);
+            let before = balances(&h);
+
+            // The contract cannot release collateral the issuer has frozen in it.
+            set_rwa_auth(&h, &h.repo, false);
+            assert_deauthorized(repo.try_unwind(&h.cash_lender, &id));
+            set_rwa_auth(&h, &h.repo, true);
+
+            // The lender cannot be repaid in a cash token the issuer has frozen them out of.
+            set_usdc_auth(&h, &h.cash_lender, false);
+            assert_deauthorized(repo.try_unwind(&h.cash_lender, &id));
+            assert_eq!(balances(&h), before);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Settled);
+
+            set_usdc_auth(&h, &h.cash_lender, true);
+            repo.unwind(&h.cash_lender, &id);
+            assert_eq!(repo.trade(&id).status, RepoStatus::Unwound);
+        }
+    }
 }
 
 // --- #219: storage lifetime ------------------------------------------------------------------
