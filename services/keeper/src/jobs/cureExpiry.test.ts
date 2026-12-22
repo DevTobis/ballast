@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { schema } from "@ballast/db";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const { submitMock } = vi.hoisted(() => ({ submitMock: vi.fn() }));
 
@@ -11,21 +13,32 @@ vi.mock("@ballast/operator-signing", async (importOriginal) => {
 const { runCureExpiryJob } = await import("./cureExpiry.js");
 
 /**
- * Table-keyed fake DB: `select().from(table)` resolves to that table's fixture rows however it's
- * chained (`where`/`orderBy`/`limit` don't filter), and `insert`/`update` calls are recorded.
+ * Selects return the table's fixture rows. With `marginEventsByLine`, a margin event `where`
+ * selects rows for the bound credit line ID. `orderBy` and `limit` return the selected rows,
+ * and `insert` and `update` calls are recorded.
  */
 function makeDb(
   rows: Map<unknown, unknown[]>,
-  options?: { onWrite?: (action: string, table: unknown) => void; throwOnTable?: unknown },
+  options?: {
+    onWrite?: (action: string, table: unknown) => void;
+    throwOnTable?: unknown;
+    marginEventsByLine?: Map<string, unknown[]>;
+  },
 ) {
   const inserted: Array<{ table: unknown; values: any }> = [];
   const updated: Array<{ table: unknown; set: any }> = [];
-  const chain = (table: unknown): any => {
-    const data = rows.get(table) ?? [];
+  const dialect = new PgDialect();
+  const chain = (table: unknown, data = rows.get(table) ?? []): any => {
     const promise: any = Promise.resolve(data);
-    promise.where = () => chain(table);
-    promise.orderBy = () => chain(table);
-    promise.limit = () => chain(table);
+    promise.where = (predicate: SQL) => {
+      if (table === schema.marginEvent && options?.marginEventsByLine) {
+        const [lineId] = dialect.sqlToQuery(predicate).params;
+        return chain(table, typeof lineId === "string" ? options.marginEventsByLine.get(lineId) ?? [] : []);
+      }
+      return promise;
+    };
+    promise.orderBy = () => promise;
+    promise.limit = () => promise;
     return promise;
   };
   const createTx = (txRows: Map<unknown, unknown[]>, txInserted: any[], txUpdated: any[]) => ({
@@ -332,6 +345,39 @@ describe("runCureExpiryJob", () => {
 
     expect(result.errors).toEqual([{ id: "line-1", message: "rpc down" }]);
     expect(inserted).toHaveLength(0);
+  });
+
+  it("still liquidates the next line when the first submission fails", async () => {
+    const secondLine = { ...LINE, id: "line-2", contractLineId: "43" };
+    const rows = fixtures([]);
+    rows.set(schema.creditLine, [LINE, secondLine]);
+    const { db, inserted } = makeDb(rows, {
+      marginEventsByLine: new Map([
+        [LINE.id, [{ toState: "Liquidation", createdAt: longAgo() }]],
+        [secondLine.id, [{ toState: "Liquidation", createdAt: longAgo() }]],
+      ]),
+    });
+    const c = clients(
+      { state: "Liquidation", priceStatus: "Ok" },
+      { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" },
+    );
+    submitMock.mockRejectedValueOnce(new Error("rpc down"));
+
+    expect(await run(db, c)).toEqual({
+      processed: 1,
+      skipped: 0,
+      errors: [{ id: "line-1", message: "rpc down" }],
+    });
+    expect(c.creditLine.liquidate.mock.calls).toEqual([
+      ["GKEEPER", 42n, "transfer"],
+      ["GKEEPER", 43n, "transfer"],
+    ]);
+    expect(c.vault.liquidate).toHaveBeenCalledTimes(1);
+    expect(c.vault.liquidate).toHaveBeenCalledWith("GKEEPER", 43n, "CASSET", 1_500_000_000n, "GLENDER");
+    expect(submitMock).toHaveBeenCalledTimes(3);
+    expect(inserted.filter((i) => i.table === schema.liquidation).map((i) => i.values.creditLineId)).toEqual([
+      "line-2",
+    ]);
   });
 
   it("commits all three DB writes or none do when transaction fails on the last write", async () => {
