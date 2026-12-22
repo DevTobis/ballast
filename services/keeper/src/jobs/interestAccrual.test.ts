@@ -55,6 +55,17 @@ describe("runInterestAccrualJob", () => {
     expect(result).toEqual({ processed: 1, skipped: 1, errors: [] });
   });
 
+  it("pokes an open line with contract ID 0", async () => {
+    const db = makeDb([{ id: "line-1", contractLineId: "0" }]);
+    const creditLineClient = { poke: vi.fn().mockResolvedValue("unsigned-xdr") };
+    submitMock.mockResolvedValue({ hash: "hash-1", status: "SUCCESS" });
+
+    const result = await runInterestAccrualJob(db, creditLineClient as any, signer as any);
+
+    expect(creditLineClient.poke).toHaveBeenCalledWith(0n, signer.publicKey());
+    expect(result).toEqual({ processed: 1, skipped: 0, errors: [] });
+  });
+
   it("records an error and keeps going when the client call fails", async () => {
     const lines = [{ id: "line-1", contractLineId: "1" }];
     const db = makeDb(lines);

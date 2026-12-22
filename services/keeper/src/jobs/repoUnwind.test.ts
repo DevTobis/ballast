@@ -92,6 +92,22 @@ describe("runRepoUnwindJob", () => {
     expect(result).toEqual({ processed: 1, skipped: 0, errors: [] });
   });
 
+  it("unwinds a due repo trade with contract ID 0", async () => {
+    const trade = { id: "trade-uuid-1", contractTradeId: "0", status: "settled", maturityAt: new Date(Date.now() - 1000) };
+    const db = makeDb([trade]);
+    const repoDvpClient = {
+      trade: vi.fn().mockResolvedValue({ status: "Settled" }),
+      unwind: vi.fn().mockResolvedValue("unsigned-xdr"),
+    };
+    submitMock.mockResolvedValue({ hash: "hash-1", status: "SUCCESS" });
+
+    const result = await runRepoUnwindJob(db, repoDvpClient as any, signer as any);
+
+    expect(repoDvpClient.trade).toHaveBeenCalledWith(0n);
+    expect(repoDvpClient.unwind).toHaveBeenCalledWith("GKEEPER", 0n);
+    expect(result).toEqual({ processed: 1, skipped: 0, errors: [] });
+  });
+
   it("reconciles a settled trade that is Unwound on-chain to unwound without sending a transaction", async () => {
     const trade = { id: "trade-uuid-3", contractTradeId: "123", status: "settled", maturityAt: new Date(Date.now() - 1000) };
     const db = makeDb([trade]);
