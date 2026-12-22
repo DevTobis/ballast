@@ -163,7 +163,11 @@ export function ExitView() {
           </Panel>
         )}
 
-        {error && <p className="text-xs text-accent">ERROR: {error}</p>}
+        {error && (
+          <p role="alert" className="text-xs text-accent">
+            ERROR: {error}
+          </p>
+        )}
         {tx && (
           <XdrOutput
             key={tx.txHash}

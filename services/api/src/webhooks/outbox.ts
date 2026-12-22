@@ -242,7 +242,7 @@ export async function deliverDue(db: Database, options: DeliverOptions): Promise
           "content-type": "application/json",
           "x-ballast-event": delivery.event,
           "x-ballast-delivery": delivery.id,
-          "x-ballast-signature": signWebhook(decryptSecret(sub.secretCiphertext, secretKey), timestampS, body),
+          "x-ballast-signature": signWebhook(decryptSecret(sub.secretCiphertext, secretKey, "WEBHOOK_SECRET_KEY"), timestampS, body),
         },
         body,
       });

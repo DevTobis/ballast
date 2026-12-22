@@ -20,6 +20,7 @@
 # `.env.<network>-deploy.<timestamp>.keys.bak` (mode 0600). Both are ignored by git and Docker.
 #
 # Prerequisites:
+#   - the tools `scripts/doctor.sh --for deploy` checks for (this script runs it first)
 #   - For `local`: `stellar container start local` running (see README.md's "Local end-to-end
 #     run" section). For `testnet`: no local network needed, just the `stellar` CLI with network
 #     access - see scripts/README.md's "Testnet end-to-end run" section.
@@ -75,6 +76,8 @@ IDENTITIES=(admin pauser keeper price_publisher risk borrower lender rwa_issuer 
 
 log() { echo ">>> $*"; }
 
+log "Checking required tools"
+"$BASH" scripts/doctor.sh --for deploy
 GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
 if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
   GIT_DIRTY=true

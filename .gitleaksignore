@@ -34,3 +34,8 @@ e51c66b44940431b83801ac895684a7dff2b690c:services/price-guard/src/__fixtures__/e
 
 # Reference to the SEP10_SIGNING_KEY environment variable.
 f49e43e6240696613becd57e74a332e580ae3358:services/api/src/config.ts:generic-api-key:36
+# The same placeholder (fails the StrKey checksum) in changes merged after this list was written.
+5299ab8976b36024ca8f24b3a07e3ba74b6c74cb:services/api/README.md:stellar-secret-seed:458
+66d033cfb0e966d878578617327865dc902eeb91:services/api/src/__tests__/compliance-load-log.test.ts:stellar-secret-seed:24
+d0e44ae73f2b0e44ea3abe86ab6ddbd4c57b973f:services/api/src/__tests__/compliance-status.test.ts:stellar-secret-seed:64
+caf1e076d9b791aafd9a59bf11f1ee3497bbc94e:services/api/src/__tests__/bigint-serialization.test.ts:stellar-secret-seed:18

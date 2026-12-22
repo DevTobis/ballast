@@ -6,6 +6,9 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- `PRD.md` section 9 lists every route `services/api` registers (41, up from 17), with how each is authenticated, where
+  behaviour differs from the original design, which webhook events are deliverable and which are reserved, and a
+  "Not yet" list. `services/api/src/__tests__/prd-routes.test.ts` fails when the list and the code disagree (#923).
 - Optional expiry for institution API keys (`expiresInDays` on creation, `expiresAt` in the list,
   an `x-api-key-expires-at` warning header in the last 7 days). Needs database migration `0015`.
 - `PriceGuard` implements the SEP-40 Oracle Consumer Interface, version 0.1.0 (#795): `base`, `assets`,
@@ -22,11 +25,20 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   Built, Partial, Diverged or Not started, with a note and a link to the code. Version bumped to 1.1 (#748).
 - Contributor documentation: `ARCHITECTURE.md`, `TROUBLESHOOTING.md`, issue and PR templates,
   `CODEOWNERS`, a label set, per-service and per-package READMEs.
+- A bats-core harness for the shell scripts (`pnpm test:scripts`, `scripts/test/`, a new CI job),
+  with tests for the `retry()` helper: attempt count, exit status, the failure line and the stdout
+  of the final attempt. They run against stubs, so they need no Stellar CLI, network or sleeping.
+- `scripts/doctor.sh [--for deploy|dev|mainnet]` checks required tools and versions; `deploy.sh`,
+  `dev-setup.sh` and `deploy-mainnet-prices.sh` run it first (#750).
 - `scripts/check-deploy-config.sh`, run in CI: `docker compose config` on both compose files, the expected
   service list with and without the `lending` and `seed` profiles, every variable the prod compose reads
   being in `deploy/.env.prod.example`, and `caddy validate` on `deploy/Caddyfile`. Dummy values only (#772).
 
 ### Changed
+- Console accessibility: every input and select in the borrower, lender, repo and exit views has an
+  accessible name (the per-line fund and withdraw fields name their line), errors are announced as
+  alerts and loading as status, the selected credit line is marked with `aria-pressed`, and inputs
+  show a focus outline. `vitest-axe` checks these views.
 - The license is now MIT everywhere it is declared: `contracts/Cargo.toml` said `UNLICENSED` (inherited by all nine
   crates) and no `package.json` had a `license` field, while `LICENSE` and the README say MIT (#760).
 - `services/api`'s `typecheck` now also checks the e2e drills (`e2e/*.ts`) through `tsconfig.e2e.json`, so a drill
@@ -56,6 +68,12 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   left out, and the count and reasons are logged at every load. On the OFAC files of 2026-12-17 this
   recovers 881 of 943 dropped names and cuts the listings with no screened name from 119 to 3.
 ### Fixed
+- `RepoDvP::call_margin` and `default_close` now check that the `keeper` argument is the stored keeper
+  (#844); before, any address that also signed was accepted. A mismatch panics with
+  `repo-dvp: keeper argument mismatch`. The keeper's own flow is unchanged.
+- `issuer-gateway`: a `POST` with no body, a `null` body or a body that is not a JSON object now returns
+  `400 request body must be a JSON object` on all five routes, instead of a 500 from destructuring
+  `req.body` (#925).
 - `RepoDvP::unwind` signed by the cash borrower now cuts the borrower's leg-2 USDC allowance to the
   sum still owed on their other settled trades (zero when none) instead of leaving the full ceiling
   spendable for up to a week (#843). The borrower's transaction now authorizes one more nested call, an

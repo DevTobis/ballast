@@ -58,6 +58,8 @@ new_case() {
   mkdir -p "$ROOT/scripts" "$ROOT/state"
   for c in common registry price-guard pledge-vault credit-line exit-desk repo-dvp; do mkdir -p "$ROOT/contracts/$c"; done
   cp "$SRC" "$ROOT/scripts/deploy.sh"
+  # deploy.sh runs the toolchain check first; this test is about the guard, so stand in for it.
+  echo "exit 0" > "$ROOT/scripts/doctor.sh"
   export STUB_STATE="$ROOT/state" STUB_LOG="$ROOT/calls.log"
   : > "$STUB_LOG"
   unset STUB_FAIL_AT STUB_FAIL_SECRET STUB_BREAK_AFTER_GENERATE FORCE_REDEPLOY
@@ -88,7 +90,7 @@ done
 grep -q -- "--force" "$ROOT/out" && ok "the refusal names the flag" || fail "the refusal does not mention --force"
 if called "keys generate" || called "contract build"; then fail "it started work before refusing"; else ok "it stopped before building or generating"; fi
 [[ "$before" == "$after" ]] && ok "no identity was touched" || fail "identities changed"
-[[ -z "$(ls -A "$ROOT" | grep '^\.env' || true)" ]] && ok "no file was written" || fail "a file was written"
+[[ -z "$(find "$ROOT" -maxdepth 1 -name '.env*')" ]] && ok "no file was written" || fail "a file was written"
 
 # 3. Only the deploy file exists: refuses and names it.
 new_case file-only
@@ -109,7 +111,7 @@ add_identities
 echo "NETWORK=testnet" > "$ROOT/.env.testnet-deploy"
 STUB_FAIL_AT="contract build" run_deploy testnet --force
 keys_bak=$(ls "$ROOT"/.env.testnet-deploy.*.keys.bak 2>/dev/null | head -n1 || true)
-file_bak=$(ls "$ROOT"/.env.testnet-deploy.*.bak 2>/dev/null | grep -v '\.keys\.bak$' | head -n1 || true)
+file_bak=$(find "$ROOT" -maxdepth 1 -name '.env.testnet-deploy.*.bak' ! -name '*.keys.bak' | head -n1)
 [[ -n "$keys_bak" ]] && ok "--force wrote a keys backup" || fail "--force wrote no keys backup"
 [[ -n "$file_bak" && "$(cat "$file_bak")" == "NETWORK=testnet" ]] && ok "--force kept the old deploy file as a timestamped .bak" || fail "--force did not keep the old deploy file"
 [[ ! -e "$ROOT/.env.testnet-deploy" ]] && ok "--force moved the old deploy file away" || fail "--force left the old deploy file in place"

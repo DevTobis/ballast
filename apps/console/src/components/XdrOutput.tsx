@@ -137,7 +137,11 @@ export function XdrOutput({ tx, onDismiss }: { tx: BuiltTx; onDismiss: () => voi
         />
       )}
 
-      {error && <p className="mb-2 text-xs text-accent">ERROR: {error}</p>}
+      {error && (
+        <p role="alert" className="mb-2 text-xs text-accent">
+          ERROR: {error}
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-fg-dim">

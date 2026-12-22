@@ -27,8 +27,8 @@ shapes in [`../EVENTS.md`](../EVENTS.md). Admin events are in the second table b
 | `cancel` | `(Symbol("cancel"), id: u64)` | `caller: Address` | `cancel_proposal` | Published when a pending proposal is cancelled by the lender or borrower. |
 | `settle` | `(Symbol("settle"), id: u64)` | `units: i128` | `accept_and_settle` | Published when the borrower accepts and settles leg 1 of the trade. |
 | `unwind` | `(Symbol("unwind"), id: u64)` | `total_due: i128` | `unwind` | Published when leg 2 unwinds successfully at or past maturity. |
-| `mcall` | `(Symbol("mcall"), id: u64)` | `margin_call_amount: i128` | `call_margin` | Published when a trade's collateral breaches the margin call threshold. |
-| `cured` | `(Symbol("cured"), id: u64)` | `0i128` | `call_margin` | Published when an open margin call is cured via price recovery. |
+| `mcall` | `(Symbol("mcall"), id: u64)` | `(margin_call_amount: i128, exposure: i128, ltv_bps: u32, price: i128, cure_deadline: u64)` | `call_margin` | Published when a trade's collateral breaches the margin call threshold. |
+| `cured` | `(Symbol("cured"), id: u64)` | `(exposure: i128, ltv_bps: u32, price: i128)` | `call_margin` | Published when an open margin call is cured via price recovery. |
 | `topup` | `(Symbol("topup"), id: u64)` | `(units: i128, cured: bool)` | `top_up` | Published when the borrower adds collateral to top up a trade. |
 | `release` | `(Symbol("release"), id: u64)` | `units: i128` | `release_excess` | Published when the borrower takes back excess collateral; the LTV after the release stays under `warning_bps`. |
 | `default` | `(Symbol("default"), id: u64)` | `(lender_units: i128, borrower_units: i128)` | `default_close` | Published when an uncured margin call is defaulted by the keeper. |
@@ -211,6 +211,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: already initialized` | `initialize` | Roles are already stored; it runs once per deployment. | No |
 | `repo-dvp: admin argument mismatch` | `set_usdc`, `set_cure_grace`, `set_maturity_grace`, `queue_unpause`, `cancel_unpause`, `configure_asset`, `queue_asset_config`, `cancel_asset_config`, `disable_asset`, `enable_asset` | The `admin` argument is not the stored admin. The stored admin is authenticated first, so the transaction must also be signed by it. | Yes: pass the stored admin |
 | `repo-dvp: risk argument mismatch` | `tighten_asset_config` | The `risk` argument is not the stored risk role. | Yes: pass the stored risk role |
+| `repo-dvp: keeper argument mismatch` | `call_margin`, `default_close` | The `keeper` argument is not the stored keeper. The stored keeper is authenticated first, so the transaction must also be signed by it. | Yes: pass the stored keeper |
 | `repo-dvp: usdc not configured` | `propose`, `accept_and_settle`, `cancel_proposal`, `unwind` | `set_usdc` was never called, so there is no cash token. | Admin |
 | `repo-dvp: cure window is shorter than the minimum` | `set_cure_grace` | `seconds` is below 60. | Yes |
 | `repo-dvp: maturity grace is shorter than the minimum` | `set_maturity_grace` | `seconds` is below 60. | Yes |
@@ -235,6 +236,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: units must be positive` | `propose` | `units` is zero or negative. | Yes |
 | `repo-dvp: cash_amount must be positive` | `propose` | `cash_amount` is zero or negative. | Yes |
 | `repo-dvp: maturity_at must be in the future` | `propose` | `maturity_at` is not after the ledger's clock. | Yes: pick a later date |
+| `repo-dvp: cash_lender and cash_borrower must differ` | `propose` | Both parties are the same address. | Yes: name a different borrower |
 | `repo-dvp: rate_bps exceeds the maximum rate` | `propose` | `rate_bps` is above 10,000 (100% a year). | Yes |
 | `repo-dvp: an intraday repo must mature within 24 hours` | `propose` | Kind `Intraday` with a term longer than 24 hours. | Yes: shorten the term or pick another kind |
 | `repo-dvp: an overnight repo must mature within 48 hours` | `propose` | Kind `Overnight` with a term longer than 48 hours. | Yes |
@@ -263,6 +265,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: release amount must be positive` | `release_excess` | `units` is zero or negative. | Yes |
 | `repo-dvp: only the cash borrower can release excess` | `release_excess` | The caller is not the trade's borrower. | Yes: sign as the borrower |
 | `repo-dvp: cannot release with an open margin call` | `release_excess` | A margin call is open. | Yes: cure it first (a `top_up`, or a `call_margin` once the price has recovered) |
+| `repo-dvp: open margin call has no cure deadline` | `call_margin` | An open call with no deadline while its event is being built. The same call sets one when it opens a margin call, so the contract's own flow cannot get here. | No |
 | `repo-dvp: cannot release all collateral` | `release_excess` | `units` is not below the pledged units. | Yes: release less |
 | `repo-dvp: price is not usable` | `release_excess` | PriceGuard reports the price as `Degraded` or `Halted`. | Wait |
 | `repo-dvp: post-release LTV exceeds warning threshold` | `release_excess` | After the release the position would sit at or above `warning_bps`. | Yes: release less |
