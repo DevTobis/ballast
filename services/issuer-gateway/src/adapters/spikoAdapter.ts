@@ -6,9 +6,9 @@ import { issuerApiRequest, requestSep8ApprovalHttp, requireLiveConfig, type Sep8
  * Stellar at ~$1.55B). Talks to Spiko's actual back-office API (bespoke, no public spec — see the
  * per-method TODOs) and its real SEP-8 "Regulated Assets" approval server (a documented protocol).
  *
- * PROTOCOL-CORRECT AND READY once real Spiko credentials are supplied, but NOT live-verified
- * end-to-end — no real credentials were available in this environment. See
- * `services/issuer-gateway`'s implementation report.
+ * Only the SEP-8 leg follows a published protocol; the back-office endpoints are unverified, and
+ * nothing has run against a real issuer (no Spiko credentials were available). See "Known limits" in
+ * [the README](../../README.md#known-limits).
  */
 export class SpikoAdapter implements IssuerAdapter {
   private readonly baseUrl: string;
