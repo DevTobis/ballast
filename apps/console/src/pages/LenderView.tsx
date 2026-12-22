@@ -73,7 +73,11 @@ export function LenderView() {
 
   return (
     <div className="flex flex-col gap-4">
-      {error && <p className="text-xs text-accent">ERROR: {error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-accent">
+          ERROR: {error}
+        </p>
+      )}
 
       <Panel title="Exposure Summary">
         <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
@@ -91,7 +95,11 @@ export function LenderView() {
       <OpenLineForm assets={assets} onBuilt={setTx} />
 
       <Panel title="Lines / margin status">
-        {loading && <p className="text-xs text-fg-dim">LOADING...</p>}
+        {loading && (
+          <p role="status" className="text-xs text-fg-dim">
+            LOADING...
+          </p>
+        )}
         {!loading && myLines.length === 0 && (
           <p className="text-xs text-fg-dim">No lines lent from this account.</p>
         )}
@@ -130,8 +138,9 @@ export function LenderView() {
                   <input
                     value={fundAmounts[line.id] ?? ""}
                     onChange={(e) => setFundAmounts((prev) => ({ ...prev, [line.id]: e.target.value }))}
+                    aria-label={`Amount to fund on line ${line.id.slice(0, 8)}`}
                     placeholder="fund amt"
-                    className="w-24 border border-line bg-bg px-2 py-1 text-xs outline-none focus:border-fg"
+                    className="w-24 border border-line bg-bg px-2 py-1 text-xs outline-none focus:border-fg focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-fg"
                   />
                   <Button
                     disabled={busyId === line.id || tx !== null || !fundAmounts[line.id] || !line.contractLineId}
@@ -163,9 +172,10 @@ export function LenderView() {
                   <input
                     value={withdrawAmounts[line.id] ?? ""}
                     onChange={(e) => setWithdrawAmounts((prev) => ({ ...prev, [line.id]: e.target.value }))}
+                    aria-label={`Amount to withdraw from line ${line.id.slice(0, 8)}`}
                     placeholder="withdraw amt"
                     inputMode="decimal"
-                    className="w-28 border border-line bg-bg px-2 py-1 text-xs outline-none focus:border-fg"
+                    className="w-28 border border-line bg-bg px-2 py-1 text-xs outline-none focus:border-fg focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-fg"
                   />
                   {(["undrawn", "interest"] as const).map((kind) => (
                     <Button
@@ -347,7 +357,11 @@ function OpenLineForm({ assets, onBuilt }: { assets: AssetSummary[]; onBuilt: (t
           </Button>
         </div>
       </form>
-      {error && <p className="mt-2 text-xs text-accent">ERROR: {error}</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-xs text-accent">
+          ERROR: {error}
+        </p>
+      )}
       {assets.length === 0 && <p className="mt-2 text-xs text-fg-dim">No collateral assets are listed yet.</p>}
     </Panel>
   );

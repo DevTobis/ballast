@@ -279,29 +279,81 @@ All events are emitted during the transaction that executes the state transition
 
 ## Panics and Error Conditions
 
-| Condition | Panic Message | Description |
-|---|---|---|
-| Initialization | `"exit-desk: already initialized"` | Roles have already been set up. |
-| Authorization | `"exit-desk: admin argument mismatch"` | Invoked with admin address differing from stored admin. |
-| Authorization | Auth check failures | `holder.require_auth()` or `require_admin_or_keeper()` failed. |
-| Pause | `Error::Paused` (`Error(Contract, #3)`) | Contract is paused under `PauseScope::Exits`. |
-| Zero/Negative units | `"exit-desk: units must be positive"` | Requested quote or exit with `units <= 0`. |
-| Zero/Negative amount | `"exit-desk: amount must be positive"` | `fund` or `withdraw` called with `amount <= 0`. |
-| Unconfigured asset | `"exit-desk: asset not configured"` | Asset was not initialized via `configure_asset`. |
-| Bad Price Status | `"exit-desk: price is not Ok, refusing to quote"` | PriceGuard returned `Degraded` or `Halted`. |
-| Excessive Spread | `"exit-desk: spread must be below 100%"` | Configured `spread_bps >= 10_000`. |
-| Zero payout | `"exit-desk: usdc_out is zero, amount too small to exit"` | `exit` for an amount whose floored payout is `0`. `quote` still returns, with `usdc_out = 0`. |
-| Cap validation | `"...cap must be positive"` | Daily or inventory cap configured with value `0`. |
-| Loosening change | `"exit-desk: change loosens price_guard, spread or caps; use queue_configure_asset"` | `configure_asset` on an already-configured asset with a new `price_guard`, a lower spread or a higher cap. |
-| Unknown queued config | `"exit-desk: no such pending config"` | `execute_configure_asset` / `cancel_configure_asset` with an id that was never queued, already ran or was cancelled. |
-| Early execution | `"exit-desk: timelock has not elapsed"` | `execute_configure_asset` (or `execute_unpause`) before 48h. |
-| Token mismatch | `"exit-desk: usdc address mismatch"` | Subsequent `fund` calls used a different USDC token. |
-| USDC not set | `"exit-desk: usdc not configured"` | `exit` or `fund` called before `set_usdc` recorded the USDC token. |
-| Insufficient float | `"exit-desk: insufficient USDC float"` | `exit` whose payout is larger than the desk's USDC balance. Checked before the holder's RWA moves. |
-| Slippage | `"exit-desk: usdc_out below min_usdc_out (slippage)"` | Execution output lower than holder's minimum tolerance. |
-| Holder Daily Cap | `"exit-desk: exceeds per-holder daily cap"` | Holder exceeds daily RWA allowance for the UTC day. |
-| Desk Daily Cap | `"exit-desk: exceeds desk daily cap"` | All holders together exceed the asset's daily RWA allowance for the UTC day. |
-| Desk Inventory Cap| `"exit-desk: exceeds desk inventory cap"` | Total RWA inventory in desk exceeds facility capacity. |
+Every message below is copied from `src/lib.rs`. A test in `src/test.rs` fails if a message in `src/lib.rs` is not listed here, so a renamed message cannot go unnoticed. Strings are the only identifier a string panic has: match on the whole message, prefix included, and treat a reworded message as a change to this table.
+
+**Can the caller fix it?**
+
+- **Yes**: the caller changes an argument, the account it signs with, or the call it makes, and retries.
+- **Wait**: the call is valid but early, or the price is unusable for now. The same call succeeds later without any change.
+- **Admin**: only an operator can change the state that refused it: the contract's admin, keeper or pauser role, or the price feed. The caller can only tell the user it is unavailable.
+- **No**: an internal guard that realistic values cannot reach. Report it with the transaction.
+
+### The exit path (`quote`, `exit`, `exit_before`)
+
+`quote` is a read. It raises the messages whose "Raised by" column lists it, for the same reasons `exit` does.
+
+| Message | Raised by | Cause | Caller can fix? |
+|---|---|---|---|
+| `exit-desk: units must be positive` | `quote`, `exit`, `exit_before` | `units` is zero or negative. | Yes |
+| `exit-desk: asset not configured` | `quote`, `exit`, `exit_before`, and the reads `capacity`, `asset_config`, `is_asset_enabled` | `configure_asset` was never called for the asset. | Admin |
+| `exit-desk: asset is disabled` | `quote`, `exit`, `exit_before` | The admin disabled the asset. | Admin |
+| `exit-desk: price is not Ok, refusing to quote` | `quote`, `exit`, `exit_before` | PriceGuard reports the price as `Degraded` or `Halted`. The desk never quotes or exits on such a price. | Wait |
+| `exit-desk: deadline has passed` | `exit_before` | The ledger's clock is after `deadline`. | Yes: sign again with a later deadline |
+| `exit-desk: usdc_out is zero, amount too small to exit` | `exit`, `exit_before` | The floored payout is `0`. `quote` still returns, with `usdc_out = 0`. | Yes: exit a larger amount |
+| `exit-desk: usdc_out below min_usdc_out (slippage)` | `exit`, `exit_before` | The fresh quote pays less than the `min_usdc_out` the holder signed for, because the price moved or the spread changed since they quoted. | Yes: quote again and let the holder decide on a lower minimum |
+| `exit-desk: exceeds per-holder daily cap` | `exit`, `exit_before` | This holder's units for the asset today (UTC day) plus `units` would pass `per_holder_daily_cap`. | Yes: exit less, or wait for the next UTC day. `capacity` shows the room left |
+| `exit-desk: exceeds desk daily cap` | `exit`, `exit_before` | All holders' units for the asset today plus `units` would pass `desk_daily_cap`. | Wait: the next UTC day. Or exit less (see `capacity`) |
+| `exit-desk: exceeds desk inventory cap` | `exit`, `exit_before` | The RWA the desk holds plus `units` would pass `desk_inventory_cap`. | Admin: `withdraw` takes inventory out. Or exit less (see `capacity`) |
+| `exit-desk: insufficient USDC float` | `exit`, `exit_before` | The desk's USDC balance is below the payout. Checked before the holder's RWA moves. | Admin: `fund` tops the float up. Or exit less (`available_usdc` shows what can be paid) |
+| `exit-desk: usdc not configured` | `exit`, `exit_before`, `fund`, `usdc` | `set_usdc` was never called. | Admin |
+| `exit-desk: overflow computing price` | `quote`, `exit`, `exit_before` | An `i128` overflow guard on the spread-adjusted price. | No |
+| `exit-desk: overflow computing usdc_out` | `quote`, `exit`, `exit_before` | An `i128` overflow guard on `units * price`. | No |
+| `exit-desk: overflow in daily-used counter` | `exit`, `exit_before` | An `i128` overflow guard on the holder's counter for the day. | No |
+| `exit-desk: overflow in desk daily-used counter` | `exit`, `exit_before` | An `i128` overflow guard on the desk's counter for the day. | No |
+| `exit-desk: overflow in desk inventory` | `exit`, `exit_before` | An `i128` overflow guard on the desk's inventory counter. | No |
+
+The overflow guards trip only on values far outside any real exit. If one shows up, the inputs or the stored counters are wrong: report it with the transaction.
+
+### Funding and withdrawing
+
+| Message | Raised by | Cause | Caller can fix? |
+|---|---|---|---|
+| `exit-desk: amount must be positive` | `fund`, `withdraw` | `amount` is zero or negative. | Yes |
+| `exit-desk: usdc address mismatch` | `fund` | The `usdc` argument is not the token set with `set_usdc`. | Yes: pass the configured token |
+
+### Setup, roles, pausing and configuration
+
+| Message | Raised by | Cause | Caller can fix? |
+|---|---|---|---|
+| `exit-desk: already initialized` | `initialize` | Roles are already stored; it runs once per deployment. | No |
+| `exit-desk: admin argument mismatch` | `set_usdc`, `configure_asset`, `queue_configure_asset`, `cancel_configure_asset`, `disable_asset`, `enable_asset`, `queue_unpause`, `cancel_unpause`, `withdraw` | The `admin` argument is not the stored admin. The stored admin is authenticated first, so the transaction must also be signed by it. | Yes: pass the stored admin |
+| `exit-desk: pauser argument mismatch` | `pause` | The `pauser` argument is not the stored pauser. | Yes: pass the stored pauser |
+| `exit-desk: spread must be below 100%` | `configure_asset`, `queue_configure_asset` | `spread_bps` is 10,000 or more. | Yes |
+| `exit-desk: per_holder_daily_cap must be positive` | `configure_asset`, `queue_configure_asset` | The cap is zero or negative. | Yes |
+| `exit-desk: desk_daily_cap must be positive` | `configure_asset`, `queue_configure_asset` | The cap is zero or negative. | Yes |
+| `exit-desk: desk_inventory_cap must be positive` | `configure_asset`, `queue_configure_asset` | The cap is zero or negative. | Yes |
+| `exit-desk: change loosens price_guard, spread or caps; use queue_configure_asset` | `configure_asset` | On an asset that is already listed, the change sets a new `price_guard`, a lower spread or a higher cap. | Yes: queue it and wait 48 hours (an admin action) |
+| `exit-desk: no such pending config` | `execute_configure_asset`, `cancel_configure_asset` | The id was never queued, or the change already ran or was cancelled. | Yes: use a live id |
+| `exit-desk: no such pending unpause` | `execute_unpause`, `cancel_unpause` | The id was never queued, or the unpause already ran or was cancelled. | Yes: use a live id |
+| `exit-desk: timelock has not elapsed` | `execute_configure_asset`, `execute_unpause` | Less than 48 hours (172,800 seconds) since the change was queued. | Wait |
+
+### Typed errors
+
+These come from `ballast_common::Error` and carry a number rather than a message, so a service can match on the code. They show as `Error(Contract, #N)`.
+
+| Error | Raised by | Cause | Caller can fix? |
+|---|---|---|---|
+| `NotInitialized` (`Error(Contract, #1)`) | any call that reads the stored roles before `initialize` ran: every admin, pauser and keeper entry point | The contract has not been initialized. | Admin |
+| `Paused` (`Error(Contract, #3)`) | `exit`, `exit_before` | `Exits` or `All` is paused. `quote` stays available. | Wait: an unpause is queued and executes after 48 hours |
+| `Unauthorized` (`Error(Contract, #7)`) | `fund` | The caller is neither the stored admin nor the stored keeper. | Yes: sign as one of them |
+
+The other codes in `ballast_common::Error` (`AlreadyInitialized`, `TimelockNotElapsed`, `NotFound`, `InvalidInput`) are not raised by ExitDesk's entry points: `initialize` and the timelock and not-found checks above still panic with the strings in the tables.
+
+### Failures that carry none of these messages
+
+- A missing signature (`holder.require_auth()`, or the admin, pauser or keeper) fails in the host's authorization check, before any message above.
+- A failing RWA or USDC transfer (a holder who is not authorized for the asset, a short balance, a frozen account) fails inside the token contract, so its error comes from that token. ExitDesk adds no eligibility check of its own.
+- A PriceGuard that itself fails, such as an asset it does not know, fails inside PriceGuard.
 
 ---
 

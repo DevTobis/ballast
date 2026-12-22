@@ -248,4 +248,174 @@ describe("BorrowerView page", () => {
     const pledgeInputB = within(pledgeSectionB!).getByPlaceholderText("units") as HTMLInputElement;
     expect(pledgeInputB.value).toBe("");
   });
+
+  it("draw sends scaled amount and destination, disables when empty, shows XdrOutput, and reloads on dismiss", async () => {
+    const drawSpy = vi.spyOn(api, "draw").mockResolvedValue({
+      txHash: "aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa1111bbbb2222",
+      xdr: "AAAA_DRAW_XDR",
+    });
+
+    render(<BorrowerView />);
+    fireEvent.click(await screen.findByRole("button", { name: /line-a/i }));
+
+    const drawSection = (await screen.findByText("[ Draw ]")).closest("section")!;
+    const amountInput = within(drawSection).getByPlaceholderText("amount (e.g. 500.00)");
+    const destInput = within(drawSection).getByPlaceholderText("destination G...");
+    const drawBtn = within(drawSection).getByRole("button", { name: /build draw tx/i }) as HTMLButtonElement;
+
+    // Disabled when amount is empty
+    expect(drawBtn.disabled).toBe(true);
+
+    // Disabled when destination is empty
+    fireEvent.change(amountInput, { target: { value: "500.00" } });
+    fireEvent.change(destInput, { target: { value: "" } });
+    expect(drawBtn.disabled).toBe(true);
+
+    // Enabled when both are set
+    const dest = "GDESTINATION111111111111111111111111111111111111111111111111";
+    fireEvent.change(destInput, { target: { value: dest } });
+    expect(drawBtn.disabled).toBe(false);
+
+    fireEvent.click(drawBtn);
+
+    await waitFor(() => {
+      expect(drawSpy).toHaveBeenCalledWith("test-token", lineA.id, 5000000000n, dest);
+    });
+
+    // Unsigned XDR appears in XdrOutput
+    const xdrArea = (await screen.findByLabelText("Unsigned transaction XDR")) as HTMLTextAreaElement;
+    expect(xdrArea.value).toBe("AAAA_DRAW_XDR");
+
+    // Dismissing the tx triggers a reload
+    const positionsCallsBefore = vi.mocked(api.positions).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => {
+      expect(vi.mocked(api.positions).mock.calls.length).toBeGreaterThan(positionsCallsBefore);
+    });
+  });
+
+  it("repay sends scaled amount 12.5 -> 125000000 and shows XdrOutput", async () => {
+    const repaySpy = vi.spyOn(api, "repay").mockResolvedValue({
+      txHash: "bbbb1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa1111bbbb2222",
+      xdr: "AAAA_REPAY_XDR",
+    });
+
+    render(<BorrowerView />);
+    fireEvent.click(await screen.findByRole("button", { name: /line-a/i }));
+
+    const repaySection = (await screen.findByText("[ Repay ]")).closest("section")!;
+    const repayInput = within(repaySection).getByPlaceholderText("amount (e.g. 500.00)");
+    const repayBtn = within(repaySection).getByRole("button", { name: /build repay tx/i });
+
+    fireEvent.change(repayInput, { target: { value: "12.5" } });
+    fireEvent.click(repayBtn);
+
+    await waitFor(() => {
+      expect(repaySpy).toHaveBeenCalledWith("test-token", lineA.id, 125000000n);
+    });
+
+    const xdrArea = (await screen.findByLabelText("Unsigned transaction XDR")) as HTMLTextAreaElement;
+    expect(xdrArea.value).toBe("AAAA_REPAY_XDR");
+  });
+
+  it("pledge uses chosen asset custodyMode and falls back to escrow when unknown", async () => {
+    const lienAsset: AssetSummary = { ...asset, id: "asset-lien", code: "LIEN1", custodyMode: "lien" };
+    const unknownCustodyAsset: AssetSummary = {
+      ...asset,
+      id: "asset-unknown",
+      code: "UNK1",
+      custodyMode: undefined as unknown as string,
+    };
+    vi.spyOn(api, "assets").mockResolvedValue({ assets: [lienAsset, unknownCustodyAsset] });
+    const pledgeSpy = vi.spyOn(api, "pledge").mockResolvedValue({
+      txHash: "cccc1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa1111bbbb2222",
+      xdr: "AAAA_PLEDGE_XDR",
+      pledgeId: "pledge-new",
+    });
+
+    render(<BorrowerView />);
+    fireEvent.click(await screen.findByRole("button", { name: /line-a/i }));
+
+    const pledgeSection = (await screen.findByText("[ Pledge collateral ]")).closest("section")!;
+    const assetSelect = within(pledgeSection).getByRole("combobox");
+    const unitsInput = within(pledgeSection).getByPlaceholderText("units");
+    const pledgeBtn = within(pledgeSection).getByRole("button", { name: /build pledge tx/i });
+
+    // Chosen asset with custodyMode "lien"
+    fireEvent.change(unitsInput, { target: { value: "10" } });
+    fireEvent.click(pledgeBtn);
+
+    await waitFor(() => {
+      expect(pledgeSpy).toHaveBeenCalledWith("test-token", lineA.id, "asset-lien", 100000000n, "lien");
+    });
+
+    // Dismiss tx, switch to asset with undefined custodyMode -> falls back to "escrow"
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    fireEvent.change(assetSelect, { target: { value: "asset-unknown" } });
+    fireEvent.click(pledgeBtn);
+
+    await waitFor(() => {
+      expect(pledgeSpy).toHaveBeenCalledWith("test-token", lineA.id, "asset-unknown", 100000000n, "escrow");
+    });
+  });
+
+  it("Release is only enabled for active pledges and calls api.releasePledge", async () => {
+    vi.spyOn(api, "positions").mockResolvedValue({
+      ...positionsData,
+      pledges: [
+        {
+          id: "pledge-active-1",
+          creditLineId: lineA.id,
+          assetId: asset.id,
+          units: "250000000",
+          custodyMode: "escrow",
+          status: "active",
+        },
+        {
+          id: "pledge-released-2",
+          creditLineId: lineA.id,
+          assetId: asset.id,
+          units: "100000000",
+          custodyMode: "escrow",
+          status: "released",
+        },
+      ],
+    });
+    const releaseSpy = vi.spyOn(api, "releasePledge").mockResolvedValue({
+      txHash: "dddd1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa1111bbbb2222",
+      xdr: "AAAA_RELEASE_XDR",
+      projectedLtvBps: 4500,
+    });
+
+    render(<BorrowerView />);
+    fireEvent.click(await screen.findByRole("button", { name: /line-a/i }));
+
+    const pledgeSection = (await screen.findByText("[ Pledge collateral ]")).closest("section")!;
+    const releaseBtns = within(pledgeSection).getAllByRole("button", { name: "Release" }) as HTMLButtonElement[];
+    expect(releaseBtns).toHaveLength(2);
+    expect(releaseBtns[0].disabled).toBe(false);
+    expect(releaseBtns[1].disabled).toBe(true);
+
+    fireEvent.click(releaseBtns[0]);
+
+    await waitFor(() => {
+      expect(releaseSpy).toHaveBeenCalledWith("test-token", lineA.id, "pledge-active-1");
+    });
+    expect(await screen.findByLabelText("Unsigned transaction XDR")).toBeTruthy();
+  });
+
+  it("displays actionError when an API action fails", async () => {
+    vi.spyOn(api, "repay").mockRejectedValue(new Error("insufficient balance"));
+
+    render(<BorrowerView />);
+    fireEvent.click(await screen.findByRole("button", { name: /line-a/i }));
+
+    const repaySection = (await screen.findByText("[ Repay ]")).closest("section")!;
+    fireEvent.change(within(repaySection).getByPlaceholderText("amount (e.g. 500.00)"), {
+      target: { value: "10" },
+    });
+    fireEvent.click(within(repaySection).getByRole("button", { name: /build repay tx/i }));
+
+    expect(await screen.findByText("ERROR: insufficient balance")).toBeTruthy();
+  });
 });

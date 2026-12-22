@@ -62,6 +62,7 @@ consumer changes and a redeploy, and this file has to be updated in the same PR.
 | `vault_set` | none (topic is the 1-tuple `(Symbol,)`) | `vault: Address` (bare value, not a tuple) | `set_vault` (admin) | indexer (stored only) |
 | `collateral_synced` | `line: u64` | `(asset: Address, units: i128, source: Symbol)` | `sync_from_vault` (`source = "vault"`), `sync_collateral` (`source = "keeper"` or `"admin"`) | indexer (stored only) |
 | `line_funded` | `line: u64` | `(lender: Address, amount: i128, funded_total: i128)` | `fund` (lender) | indexer (stored only) |
+| `line_opened` | `line: u64` | `(lender: Address, borrower: Address, asset: Address, limit: i128, rate_bps: u32, cure_s: u64)` | `open` (lender) | indexer (stored only) |
 | `drawn` | `line: u64` | `(amount: i128, to: Address, drawn_total: i128, ltv_bps: u32)` | `draw` (borrower) | indexer (stored only) |
 | `repaid` | `line: u64` | `(payer: Address, interest_paid: i128, principal_paid: i128, drawn_after: i128)` | `repay` (any payer) | indexer (stored only) |
 | `margin_state_changed` | `line: u64` | `(from: MarginState, to: MarginState, ltv_bps: u32, price: i128)` | `poke`, only when the state changes | indexer (stored only) |
@@ -84,7 +85,6 @@ Field notes:
 - `line_closed`: `recovered = seized_units * price` with no haircut. Then either `surplus > 0` or
   `shortfall > 0`, or both are zero.
 
-`open` publishes no event today (see planned events below).
 
 ## PledgeVault (`contracts/pledge-vault`)
 
@@ -130,8 +130,8 @@ longer pause names use `Symbol::new`. Both decode to the same plain string in `c
 | `cancel` | `id: u64` | `caller: Address` | `cancel_proposal` (cash lender or cash borrower) | A `Proposed` trade moves to `Cancelled` |
 | `settle` | `id: u64` | `units: i128` (bare value) | `accept_and_settle` (cash borrower) | Leg 1 settled: `units` of RWA pledged, USDC paid out |
 | `unwind` | `id: u64` | `total_due: i128` (bare value) | `unwind` (either party, or keeper) | Leg 2 at or after maturity: borrower repaid principal plus interest, RWA returned |
-| `mcall` | `id: u64` | `margin_call_amount: i128` (bare value) | `call_margin` (keeper) | Position at `MarginCall` or worse. Emitted on every such call, including repeats that only update the amount; the cure deadline does not move |
-| `cured` | `id: u64` | `0: i128` (always zero) | `call_margin` (keeper) | A call was open and the position is back under the margin-call threshold (the price recovered) |
+| `mcall` | `id: u64` | `(margin_call_amount: i128, exposure: i128, ltv_bps: u32, price: i128, cure_deadline: u64)` | `call_margin` (keeper) | Position at `MarginCall` or worse. Emitted on every such call, including repeats that only update the amount; the cure deadline does not move |
+| `cured` | `id: u64` | `(exposure: i128, ltv_bps: u32, price: i128)` | `call_margin` (keeper) | A call was open and the position is back under the margin-call threshold (the price recovered) |
 | `topup` | `id: u64` | `(extra_units: i128, cured: bool)` | `top_up` (cash borrower; not pause-gated) | Borrower added collateral. `cured` is true when this cleared an open call |
 | `release` | `id: u64` | `units: i128` (bare value) | `release_excess` (cash borrower; refused while `Repos` is paused) | Borrower took back `units` of excess collateral; the post-release LTV is under `warning_bps` |
 | `default` | `id: u64` | `(lender_units: i128, borrower_units: i128)` | `default_close` (keeper) | Cure deadline passed without a cure: lender takes `lender_units`, the rest goes back to the borrower |
@@ -155,8 +155,9 @@ Field notes:
 - `default` and `mat_def`: `lender_units = min(ceil(owed / price), units)` at the guarded price
   with no haircut, and `borrower_units = units - lender_units`. When `borrower_units = 0`, the
   lender may still bear a shortfall; the event does not report it.
-- `cured` carries a constant `0i128` so the payload is never empty. Treat the topic alone as the
-  signal.
+- `mcall` and `cured`: `exposure` is principal plus interest accrued to `min(now, maturity_at)`,
+  `price` is the guarded price used (before the haircut), and `ltv_bps` is `exposure` over the
+  post-haircut collateral value. `cure_deadline` is a ledger timestamp in seconds.
 - `cfgasset` shares no name with CreditLine's `asset_configured`; filter on `chain_event.contract`
   as well as `topic`.
 - `cfg_q`, `cfg_exec` and `cfg_canc` also exist on ExitDesk with a different payload shape (ExitDesk's
@@ -227,10 +228,7 @@ contract.
 
 | Contract | Topic | Topic arguments | Proposed payload | Emitter | Issue |
 |---|---|---|---|---|---|
-| CreditLine | `line_opened` | `line: u64` | `(lender: Address, borrower: Address, asset: Address, limit: i128, rate_bps: u32, cure_s: u64)` | `open` | #138 |
 | CreditLine | not named yet | `line: u64` | not specified | `reduce_limit` (new) | #813 |
-| RepoDvp | `mcall` (**breaking**: bare value becomes a tuple) | `id: u64` | `(margin_call_amount: i128, exposure: i128, ltv_bps: u32, price: i128, cure_deadline: u64)` | `call_margin` | #840 |
-| RepoDvp | `cured` (**breaking**: `0i128` becomes a tuple) | `id: u64` | `(exposure: i128, ltv_bps: u32, price: i128)` | `call_margin` | #840 |
 | ExitDesk | `cfgasset` | `asset: Address` | `(price_guard: Address, spread_bps: u32, per_holder_daily_cap: i128, desk_daily_cap: i128, desk_inventory_cap: i128)` | `configure_asset` | #835 |
 | ExitDesk | `exit` (**breaking**: bare value becomes a tuple) | `holder: Address, asset: Address` | `(units: i128, usdc_out: i128, price: i128, to: Address)` | `exit`, `exit_before` | #831 |
 
