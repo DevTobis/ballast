@@ -600,6 +600,111 @@ fn accept_and_settle_refuses_a_proposal_past_its_maturity() {
     );
 }
 
+/// Proposes a funded one-hour trade and sets the asset's guarded price to `status`.
+fn proposed_with_price(h: &Harness, status: PriceStatus) -> (u64, i128, i128) {
+    let units = 100 * PRICE_SCALE;
+    let cash_amount = 90 * PRICE_SCALE;
+    let id = propose(
+        h,
+        units,
+        cash_amount,
+        500,
+        h.env.ledger().timestamp() + 3_600,
+    );
+    MockTokenClient::new(&h.env, &h.rwa).mint(&h.cash_borrower, &units);
+    MockTokenClient::new(&h.env, &h.usdc).mint(&h.cash_lender, &cash_amount);
+    MockPriceGuardClient::new(&h.env, &h.price_guard).set_price(
+        &h.rwa,
+        &PRICE_SCALE,
+        &status,
+        &h.env.ledger().timestamp(),
+    );
+    (id, units, cash_amount)
+}
+
+#[test]
+fn accept_and_settle_settles_on_an_ok_price() {
+    let h = setup();
+    let (id, units, cash_amount) = proposed_with_price(&h, PriceStatus::Ok);
+    let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+    repo.accept_and_settle(&h.cash_borrower, &id);
+
+    assert_eq!(repo.trade(&id).status, RepoStatus::Settled);
+    assert_eq!(MockTokenClient::new(&h.env, &h.rwa).balance(&h.repo), units);
+    assert_eq!(
+        MockTokenClient::new(&h.env, &h.usdc).balance(&h.cash_borrower),
+        cash_amount
+    );
+}
+
+#[test]
+#[should_panic(expected = "repo-dvp: price is not Ok, refusing to settle")]
+fn accept_and_settle_refuses_a_degraded_price() {
+    let h = setup();
+    let (id, _, _) = proposed_with_price(&h, PriceStatus::Degraded);
+    RepoDvpClient::new(&h.env, &h.repo).accept_and_settle(&h.cash_borrower, &id);
+}
+
+#[test]
+#[should_panic(expected = "repo-dvp: price is not Ok, refusing to settle")]
+fn accept_and_settle_refuses_a_halted_price() {
+    let h = setup();
+    let (id, _, _) = proposed_with_price(&h, PriceStatus::Halted);
+    RepoDvpClient::new(&h.env, &h.repo).accept_and_settle(&h.cash_borrower, &id);
+}
+
+#[test]
+fn a_refused_settlement_moves_nothing_and_can_settle_once_the_price_recovers() {
+    let h = setup();
+    let (id, units, cash_amount) = proposed_with_price(&h, PriceStatus::Halted);
+    let repo = RepoDvpClient::new(&h.env, &h.repo);
+
+    let refused = panic::catch_unwind(AssertUnwindSafe(|| {
+        repo.accept_and_settle(&h.cash_borrower, &id);
+    }));
+    assert!(refused.is_err());
+    assert_eq!(repo.trade(&id).status, RepoStatus::Proposed);
+    assert_eq!(
+        MockTokenClient::new(&h.env, &h.rwa).balance(&h.cash_borrower),
+        units
+    );
+    assert_eq!(
+        MockTokenClient::new(&h.env, &h.usdc).balance(&h.cash_lender),
+        cash_amount
+    );
+
+    set_price(&h, PRICE_SCALE);
+    repo.accept_and_settle(&h.cash_borrower, &id);
+    assert_eq!(repo.trade(&id).status, RepoStatus::Settled);
+}
+
+#[test]
+fn unwind_still_closes_a_settled_repo_on_a_halted_price() {
+    let h = setup();
+    let (id, units, cash_amount) = proposed_with_price(&h, PriceStatus::Ok);
+    let repo = RepoDvpClient::new(&h.env, &h.repo);
+    repo.accept_and_settle(&h.cash_borrower, &id);
+    let trade = repo.trade(&id);
+
+    MockPriceGuardClient::new(&h.env, &h.price_guard).set_price(
+        &h.rwa,
+        &PRICE_SCALE,
+        &PriceStatus::Halted,
+        &h.env.ledger().timestamp(),
+    );
+    let interest = total_due(&trade, trade.settled_at.unwrap()) - cash_amount;
+    MockTokenClient::new(&h.env, &h.usdc).mint(&h.cash_borrower, &interest);
+    h.env.ledger().set_timestamp(trade.maturity_at);
+    repo.unwind(&h.cash_borrower, &id);
+
+    assert_eq!(repo.trade(&id).status, RepoStatus::Unwound);
+    assert_eq!(
+        MockTokenClient::new(&h.env, &h.rwa).balance(&h.cash_borrower),
+        units
+    );
+}
+
 #[test]
 fn lender_can_cancel_proposal_and_zeroes_allowance() {
     let h = setup();

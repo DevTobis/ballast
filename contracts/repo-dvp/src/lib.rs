@@ -1127,6 +1127,14 @@ impl RepoDvp {
             trade.maturity_at.saturating_sub(now) <= config.max_term_seconds,
             "repo-dvp: term exceeds asset max_term_seconds"
         );
+        // PRD invariant 2: no repos on a bad price. Settling opens the position, so it needs an
+        // `Ok` price, the same rule `ExitDesk::exit` applies. Only new risk is gated here: the
+        // risk-reducing paths (`unwind`, `call_margin`, `default_close`) get no such check, so a
+        // bad price can never trap a borrower in an open repo.
+        let guarded = PriceGuardClient::new(&env, &config.price_guard).guarded_price(&trade.asset);
+        if !guarded.is_usable_for_new_risk() {
+            panic!("repo-dvp: price is not Ok, refusing to settle");
+        }
 
         let asset_client = token::Client::new(&env, &trade.asset);
         asset_client.transfer(
