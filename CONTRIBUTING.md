@@ -251,7 +251,7 @@ collateral).
 | `apps/console/` | TypeScript block; if the auth flow changed, also manually verify the Freighter connect flow in a browser |
 | Anything under `contracts/` | Rust block, and re-run `scripts/e2e-smoke.sh` if the change affects a call this repo's scripts exercise |
 | `packages/db/src/schema.ts` | TypeScript block + generate a migration |
-| A service's on-chain behaviour, `services/api` routes, or `@ballast/contract-clients` | TypeScript block, then `scripts/e2e-services.sh` against a running stack |
+| A service's on-chain behaviour, `services/api` routes, or `@ballast/contract-clients` | TypeScript block, then `scripts/e2e-services.sh` against a running stack. Which drill covers what: [`services/api/e2e/README.md`](services/api/e2e/README.md) |
 | A deploy or smoke script | Syntax-check with `bash -n`, then run it for real against `local` before opening the PR |
 
 ---

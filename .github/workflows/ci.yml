@@ -60,3 +60,5 @@ jobs:
         run: for f in scripts/*.sh; do bash -n "$f"; done
       - name: Docker build context excludes env files and secrets
         run: scripts/check-docker-context.sh
+      - name: Compose files and Caddyfile are valid, with the expected services
+        run: scripts/check-deploy-config.sh

@@ -76,7 +76,7 @@
 
 use ballast_common::{
     access::{self, Roles},
-    price::{GuardedPrice, PriceSource, PriceStatus},
+    price::{GuardedPrice, PriceSource, PriceStatus, PRICE_SCALE},
     timelock, ttl, upgrade,
 };
 use soroban_sdk::{
@@ -427,10 +427,18 @@ fn is_fresh(env: &Env, source: &PriceSource, max_staleness_s: u64) -> bool {
 /// publisher, the issuer and the network).
 pub const MAX_FUTURE_SKEW_S: u64 = 60;
 
-/// Rejects a reading that cannot be a price: non-positive, or dated further ahead than clock skew
-/// explains.
+/// The largest price a reading may carry: 1,000,000,000.0000000 in the 7-decimal fixed point every
+/// price uses (`PRICE_SCALE`), so 10^16 stored. The band and move checks multiply a price
+/// difference by 10_000 and this keeps that product far below `i128::MAX` (about 1.7 * 10^38),
+/// while leaving every real asset price a wide margin. A reading above it is almost always a unit
+/// mistake (stroops sent where a scaled price was expected).
+pub const MAX_PRICE: i128 = 1_000_000_000 * PRICE_SCALE;
+
+/// Rejects a reading that cannot be a price: non-positive, above [`MAX_PRICE`], or dated further
+/// ahead than clock skew explains.
 fn require_sane_reading(env: &Env, value: i128, ts: u64) {
     assert!(value > 0, "price-guard: price must be positive");
+    assert!(value <= MAX_PRICE, "price-guard: price exceeds the maximum");
     assert!(
         ts <= env.ledger().timestamp().saturating_add(MAX_FUTURE_SKEW_S),
         "price-guard: reading is dated in the future"
@@ -485,6 +493,18 @@ mod alloc_free_sort {
     }
 }
 
+/// True when `diff`, in bps of `base`, is more than `band_bps`. `base` must be positive and `diff`
+/// non-negative. A deviation too large to represent in `i128` cannot be inside any band, so it
+/// counts as outside rather than trapping: a trap here would revert every later publish and read
+/// until the offending reading aged out. [`MAX_PRICE`] keeps real readings far from that point, so
+/// this only matters for a value stored before the cap existed.
+fn deviation_exceeds_band(diff: i128, base: i128, band_bps: u32) -> bool {
+    match diff.checked_mul(10_000) {
+        Some(scaled) => scaled / base > band_bps as i128,
+        None => true,
+    }
+}
+
 /// True when the spread between the lowest and highest value, in bps of the lowest, is at most
 /// `band_bps` (inclusive). Fewer than two values are trivially within band; a non-positive
 /// minimum never is.
@@ -497,8 +517,7 @@ fn within_band(values: &[i128], band_bps: u32) -> bool {
     if min <= 0 {
         return false;
     }
-    let deviation_bps = ((max - min) * 10_000) / min;
-    deviation_bps <= band_bps as i128
+    !deviation_exceeds_band(max - min, min, band_bps)
 }
 
 /// Records `to` as `asset`'s latest status and emits `status_changed` when it differs from the
@@ -623,7 +642,11 @@ fn evaluate(env: &Env, asset: Address) -> GuardedPrice {
     let median_value = if len % 2 == 1 {
         plain_values.get(len / 2)
     } else {
-        (plain_values.get(len / 2 - 1) + plain_values.get(len / 2)) / 2
+        // `lo + (hi - lo) / 2` equals `(lo + hi) / 2` for the positive values kept here, without
+        // an intermediate sum that can overflow.
+        let lo = plain_values.get(len / 2 - 1);
+        let hi = plain_values.get(len / 2);
+        lo + (hi - lo) / 2
     };
 
     let mut as_array: [i128; 8] = [0; 8];
@@ -644,8 +667,12 @@ fn evaluate(env: &Env, asset: Address) -> GuardedPrice {
 
     if let Some(last) = last_good_val {
         if last > 0 {
-            let move_bps = (((median_value - last).abs()) * 10_000) / last;
-            if move_bps > config.daily_move_band_bps as i128 {
+            let moved_too_far = deviation_exceeds_band(
+                (median_value - last).abs(),
+                last,
+                config.daily_move_band_bps,
+            );
+            if moved_too_far {
                 let halted_key = DataKey::Halted(asset.clone());
                 env.storage()
                     .persistent()
@@ -695,8 +722,12 @@ fn evaluate(env: &Env, asset: Address) -> GuardedPrice {
 
     if let Some(reference) = rolling_ref {
         if reference > 0 {
-            let drift_bps = (((median_value - reference).abs()) * 10_000) / reference;
-            if drift_bps > config.window_move_band_bps as i128 {
+            let drifted_too_far = deviation_exceeds_band(
+                (median_value - reference).abs(),
+                reference,
+                config.window_move_band_bps,
+            );
+            if drifted_too_far {
                 let halted_key = DataKey::Halted(asset.clone());
                 env.storage()
                     .persistent()
@@ -2551,6 +2582,181 @@ mod test {
             res.is_err(),
             "publish_source at now + MAX_FUTURE_SKEW_S + 1 must be refused"
         );
+    }
+
+    // ---- #783: a huge reading must not be able to block later publishes ----
+
+    #[test]
+    #[should_panic(expected = "price-guard: price exceeds the maximum")]
+    fn publish_source_refuses_a_price_above_the_maximum() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        client.publish_source(&publisher, &asset, &feed(&env), &(MAX_PRICE + 1), &now);
+    }
+
+    #[test]
+    fn a_price_above_the_maximum_is_refused_on_both_publish_paths_and_the_maximum_is_not() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        let feed_name = feed(&env);
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+
+        assert!(client
+            .try_publish_source(&publisher, &asset, &feed_name, &(MAX_PRICE + 1), &now)
+            .is_err());
+        assert!(client
+            .try_publish_nav(&publisher, &asset, &(MAX_PRICE + 1), &now, &sig)
+            .is_err());
+        // The size from the report, a scaled price off by a factor of about 10^22.
+        assert!(client
+            .try_publish_source(&publisher, &asset, &feed_name, &(i128::MAX / 2), &now)
+            .is_err());
+        // A refused reading leaves nothing behind.
+        assert_eq!(client.guarded_price(&asset).sources.len(), 0);
+
+        // The cap itself is a price.
+        client.publish_source(&publisher, &asset, &feed_name, &MAX_PRICE, &now);
+        client.publish_nav(&publisher, &asset, &MAX_PRICE, &now, &sig);
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.sources.len(), 2);
+        assert_eq!(price.status, PriceStatus::Ok);
+        assert_eq!(price.value, MAX_PRICE);
+    }
+
+    #[test]
+    fn the_largest_price_beside_a_normal_one_degrades_and_the_next_publish_recovers() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        let feed_name = feed(&env);
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+
+        client.publish_source(&publisher, &asset, &feed_name, &MAX_PRICE, &now);
+        // Before the fix this publish trapped, and so did every one after it until the large
+        // reading was older than `max_staleness_s`.
+        client.publish_nav(&publisher, &asset, &SCALE, &now, &sig);
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Degraded);
+
+        // The publisher corrects the mistaken feed straight away.
+        client.publish_source(&publisher, &asset, &feed_name, &SCALE, &now);
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Ok);
+        assert_eq!(price.value, SCALE);
+    }
+
+    #[test]
+    fn the_median_of_two_large_prices_does_not_overflow() {
+        let (env, client, publisher, _risk, asset) = setup(10_000, 10_000, 3600);
+        let now = env.ledger().timestamp();
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        client.publish_source(&publisher, &asset, &feed(&env), &MAX_PRICE, &now);
+        client.publish_nav(&publisher, &asset, &(MAX_PRICE - 1), &now, &sig);
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Ok);
+        // (MAX_PRICE - 1 + MAX_PRICE) / 2, rounded down.
+        assert_eq!(price.value, MAX_PRICE - 1);
+    }
+
+    #[test]
+    fn within_band_never_traps() {
+        assert!(!within_band(&[1, i128::MAX], 50));
+        assert!(!within_band(&[1, i128::MAX], u32::MAX));
+        assert!(!within_band(&[i128::MAX / 2, i128::MAX], 50));
+        assert!(within_band(&[i128::MAX - 1, i128::MAX], 50));
+        // The ordinary cases still behave as before: exactly on the band is inside it.
+        assert!(within_band(&[SCALE, SCALE + SCALE / 200], 50));
+        assert!(!within_band(&[SCALE, SCALE + SCALE / 100], 50));
+        assert!(within_band(&[SCALE], 0));
+    }
+
+    #[test]
+    fn a_deviation_too_large_to_represent_counts_as_outside_the_band() {
+        assert!(!deviation_exceeds_band(50_000, SCALE, 50));
+        assert!(deviation_exceeds_band(60_000, SCALE, 50));
+        let largest_exact = i128::MAX / 10_000;
+        assert!(deviation_exceeds_band(largest_exact, 1, u32::MAX));
+        assert!(deviation_exceeds_band(largest_exact + 1, 1, u32::MAX));
+        // Even a 100% deviation of a value that large is reported as outside the widest band,
+        // because the check fails safe instead of reverting.
+        assert!(deviation_exceeds_band(
+            i128::MAX / 2,
+            i128::MAX / 2,
+            u32::MAX
+        ));
+    }
+
+    /// Values stored before the cap existed can still be huge. They must degrade or halt the
+    /// asset, never trap, so a later publish cannot be stuck behind them.
+    #[test]
+    fn a_stored_value_above_the_cap_cannot_make_the_band_check_trap() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        let feed_name = feed(&env);
+        env.as_contract(&client.address, || {
+            track_source_name(&env, &asset, &feed_name);
+            write_source(&env, &asset, &feed_name, i128::MAX / 2, now);
+        });
+        client.publish_nav(
+            &publisher,
+            &asset,
+            &SCALE,
+            &now,
+            &BytesN::from_array(&env, &[0u8; 64]),
+        );
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Degraded);
+    }
+
+    #[test]
+    fn two_stored_values_near_the_integer_limit_have_a_median_without_overflow() {
+        let (env, client, _publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        env.as_contract(&client.address, || {
+            for (name, value) in [("redston", i128::MAX - 1), ("issuer", i128::MAX)] {
+                let name = Symbol::new(&env, name);
+                track_source_name(&env, &asset, &name);
+                write_source(&env, &asset, &name, value, now);
+            }
+        });
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Ok);
+        assert_eq!(price.value, i128::MAX - 1);
+    }
+
+    #[test]
+    fn a_stored_last_good_above_the_cap_cannot_make_the_daily_move_check_trap() {
+        let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
+        let now = env.ledger().timestamp();
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        env.as_contract(&client.address, || {
+            let key = DataKey::LastGood(asset.clone());
+            env.storage().persistent().set(
+                &key,
+                &LastGood {
+                    value: i128::MAX / 2,
+                    ts: now,
+                },
+            );
+        });
+        client.publish_source(&publisher, &asset, &feed(&env), &SCALE, &now);
+        client.publish_nav(&publisher, &asset, &SCALE, &now, &sig);
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Halted);
+        assert_eq!(price.value, i128::MAX / 2);
+    }
+
+    #[test]
+    fn a_stored_rolling_reference_above_the_cap_cannot_make_the_window_check_trap() {
+        let (env, client, publisher, _risk, asset) = setup(50, 10_000, 3600);
+        let now = env.ledger().timestamp();
+        let sig = BytesN::from_array(&env, &[0u8; 64]);
+        env.as_contract(&client.address, || {
+            let key = DataKey::RollingReference(asset.clone());
+            env.storage().persistent().set(&key, &(i128::MAX / 2));
+            let ts_key = DataKey::RollingReferenceUpdated(asset.clone());
+            env.storage().persistent().set(&ts_key, &now);
+        });
+        client.publish_source(&publisher, &asset, &feed(&env), &SCALE, &now);
+        client.publish_nav(&publisher, &asset, &SCALE, &now, &sig);
+        assert_eq!(client.guarded_price(&asset).status, PriceStatus::Halted);
     }
 
     #[test]
