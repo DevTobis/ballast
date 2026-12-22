@@ -99,6 +99,13 @@
       "when": 1792888316412,
       "tag": "0013_chain_event_gap",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1792974716412,
+      "tag": "0014_api_key_scope",
+      "breakpoints": true
     }
   ]
 }

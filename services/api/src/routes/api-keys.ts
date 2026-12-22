@@ -16,7 +16,10 @@ import { withPartyAdvisoryLock } from "../party-lock.js";
 
 const MAX_ACTIVE_KEYS_PER_PARTY = 10;
 
-const createSchema = z.object({ label: z.string().trim().min(1).max(80).optional() });
+const createSchema = z.object({
+  label: z.string().trim().min(1).max(80).optional(),
+  scope: z.enum(["read", "trade"]).default("trade"),
+});
 
 export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config: ApiConfig): void {
   const sessionOnly = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -40,21 +43,23 @@ export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config:
 
       const keyId = newKeyId();
       const secret = newKeySecret();
+      const scope = parsed.data.scope;
       await tx.insert(schema.partyApiKey).values({
         partyId: request.partyId,
         stellarAccount: request.stellarAccount!,
         keyId,
         secretCiphertext: encryptSecret(secret, config.apiKeySecretKey),
         label: parsed.data.label ?? null,
+        scope,
       });
       await tx.insert(schema.auditLog).values({
         actor: request.stellarAccount!,
         action: "api_key.create",
-        payload: { keyId, partyId: request.partyId },
+        payload: { keyId, partyId: request.partyId, scope },
       });
 
       // The secret is shown exactly once; only its ciphertext is kept.
-      return { status: 201, body: { keyId, secret, label: parsed.data.label ?? null } };
+      return { status: 201, body: { keyId, secret, label: parsed.data.label ?? null, scope } };
     });
 
     return reply.code(result.status).send(result.body);
@@ -66,6 +71,7 @@ export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config:
       keys: rows.map((k) => ({
         keyId: k.keyId,
         label: k.label,
+        scope: k.scope,
         status: k.status,
         createdAt: k.createdAt,
         lastUsedAt: k.lastUsedAt,
