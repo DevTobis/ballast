@@ -19,6 +19,20 @@ Add `--profile lending` for the keeper, margin monitor and ledger once the lendi
 - **Restarts**: Deployments must use a **stop-before-start** strategy rather than overlapping rolling updates. The compose file configures `stop_grace_period: 70s` so in-flight keeper jobs can finish before shutdown.
 - **Advisory locks**: Postgres advisory locks (`pg_try_advisory_lock`) are used internally to prevent concurrent job runs if an overlap occurs, but scaling replicas is unsupported. See `services/keeper/README.md`.
 
+## Images
+
+- **Service images** (`--target service --build-arg SERVICE=<name>`) hold one service's compiled `dist/` and
+  its production dependencies, run `node` directly under `tini` as the `node` user, and stop promptly on
+  `docker stop`. The API, issuer-gateway and payout-hop have a `HEALTHCHECK`. The service is fixed at build
+  time: setting `SERVICE` on a running container does nothing.
+- **The tools image** (`--target tools`) has the sources, dev dependencies and `tsx`. `migrate` and `seed` use
+  it, and it runs the other operator commands, for example:
+
+```
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod run --rm migrate \
+  pnpm --filter @ballast/db compliance kyb <partyId> approved
+```
+
 ## Before the first start
 
 1. **Run the shadow run first** (`scripts/shadow-run.sh`, or `PRICE_GUARD_PUBLISH=false` here) for a week
@@ -106,9 +120,11 @@ You should see one `active` row per entry in `scripts/shadow-assets.json` (three
 
 ## Verified so far
 
-The service image builds (`docker build --target service .`) and starts: with the production secrets
-missing it exits at once with the list of what is missing, rather than booting insecurely. The full
-compose stack, TLS issuance and the console image have not been run end to end.
+CI runs `scripts/check-service-image.sh` on every pull request: it builds the images, applies the
+migrations and the seed, starts every service above against an empty database and stops it again. With the
+production secrets missing a service exits at once with the list of what is missing, rather than booting
+insecurely. That run uses throwaway keys and no Stellar network; the full stack against a real network and
+TLS issuance have not been run end to end.
 
 What CI does check, on every pull request, is that the configuration is well formed:
 `scripts/check-deploy-config.sh` runs `docker compose config` on `docker-compose.yml` and on this

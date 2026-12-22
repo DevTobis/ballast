@@ -4,10 +4,17 @@
 #   cp deploy/.env.prod.example deploy/.env.prod   # then fill it in
 #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
 
+# Each service is its own image: SERVICE is a build argument, not a runtime variable.
+x-service-build: &service-build
+  context: ..
+  target: service
+
+# Sources and dev dependencies (tsx) for the one-shot jobs.
+x-tools-build: &tools-build
+  context: ..
+  target: tools
+
 x-service: &service
-  build:
-    context: ..
-    target: service
   restart: unless-stopped
   env_file: .env.prod
   read_only: true
@@ -57,50 +64,61 @@ services:
 
   migrate:
     <<: *service
+    build: *tools-build
     restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["sh", "-c", "pnpm --filter @ballast/db migrate"]
+    command: ["pnpm", "--filter", "@ballast/db", "migrate"]
 
   # One-shot, not started by `up`: `docker compose --profile seed run --rm seed` inserts the assets in
   # scripts/shadow-assets.json into `asset`, which is where the price-guard reads what to publish.
   # Safe to repeat (assets already there are skipped). See "Before the first start" in deploy/README.md.
   seed:
     <<: *service
+    build: *tools-build
     restart: "no"
     profiles: ["seed"]
-    command: ["sh", "-c", "pnpm --filter @ballast/service-price-guard shadow:seed"]
+    command: ["pnpm", "--filter", "@ballast/service-price-guard", "shadow:seed"]
 
   api:
     <<: *service
+    build:
+      <<: *service-build
+      args:
+        SERVICE: api
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://ballast:${POSTGRES_PASSWORD}@postgres:5432/ballast
-      SERVICE: api
       API_PORT: "3000"
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 15s
-      retries: 5
 
   price-guard:
     <<: *service
+    build:
+      <<: *service-build
+      args:
+        SERVICE: price-guard
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://ballast:${POSTGRES_PASSWORD}@postgres:5432/ballast
-      SERVICE: price-guard
 
   indexer:
     <<: *service
+    build:
+      <<: *service-build
+      args:
+        SERVICE: indexer
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://ballast:${POSTGRES_PASSWORD}@postgres:5432/ballast
-      SERVICE: indexer
 
   # Lending-side workers. Leave these out of the first (price-layer only) deployment.
   keeper:
     <<: *service
+    build:
+      <<: *service-build
+      args:
+        SERVICE: keeper
     profiles: ["lending"]
     # Deployment constraint: strictly 1 instance per signing key (do not scale). Stop-before-start on updates.
     # Allow the keeper to finish its in-flight job before Docker sends SIGKILL.
@@ -109,23 +127,28 @@ services:
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://ballast:${POSTGRES_PASSWORD}@postgres:5432/ballast
-      SERVICE: keeper
 
   margin-monitor:
     <<: *service
+    build:
+      <<: *service-build
+      args:
+        SERVICE: margin-monitor
     profiles: ["lending"]
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://ballast:${POSTGRES_PASSWORD}@postgres:5432/ballast
-      SERVICE: margin-monitor
 
   ledger:
     <<: *service
+    build:
+      <<: *service-build
+      args:
+        SERVICE: ledger
     profiles: ["lending"]
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://ballast:${POSTGRES_PASSWORD}@postgres:5432/ballast
-      SERVICE: ledger
 
   # Caddy with the built console baked in: serves the static console on CONSOLE_DOMAIN and proxies
   # the API on API_DOMAIN, with certificates obtained and renewed automatically.

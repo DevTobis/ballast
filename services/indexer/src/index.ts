@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { createDatabase } from "@ballast/db";
 import { loadNetworkConfig } from "@ballast/network-config";
 import { createLogger, createConsoleAlerter } from "@ballast/observability";
@@ -36,14 +37,15 @@ async function main() {
 
   logger.info({ contractIds, pollIntervalMs: POLL_INTERVAL_MS }, "indexer: starting poll loop");
 
-  let stopped = false;
-  process.on("SIGTERM", () => {
-    stopped = true;
-  });
+  // Aborting also ends the pause between polls, so a stop does not wait out POLL_INTERVAL_MS. A cycle
+  // that is already running finishes first.
+  const stop = new AbortController();
+  process.once("SIGTERM", () => stop.abort());
+  process.once("SIGINT", () => stop.abort());
 
   const state: IndexerState = {};
 
-  while (!stopped) {
+  while (!stop.signal.aborted) {
     try {
       const result = await runIndexerCycle(db, rpcServer, contractIds, state, alerter, LAG_ALERT_LEDGERS);
       if (shouldAlertLag(result.latestLedger, result.fromLedger, LAG_ALERT_SECONDS)) {
@@ -63,8 +65,11 @@ async function main() {
       logger.error({ err }, "indexer: poll failed");
     }
 
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    await sleep(POLL_INTERVAL_MS, undefined, { signal: stop.signal }).catch(() => undefined);
   }
+
+  await db.$client.end();
+  logger.info("indexer: stopped");
 }
 
 main().catch((err) => {

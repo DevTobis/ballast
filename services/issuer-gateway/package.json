@@ -5,6 +5,7 @@
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
+  "files": ["dist", "!dist/**/*.test.*", "!dist/**/__tests__", "!dist/**/__fixtures__"],
   "scripts": {
     "build": "tsc -b",
     "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",

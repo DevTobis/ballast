@@ -49,7 +49,7 @@ echo "    ok: exited $missing_status with expected missing env var list"
 
 echo "==> Case 2: configured production secrets + dummy DATABASE_URL must serve /healthz"
 sep10_secret=$(docker run --rm --entrypoint sh "$IMAGE" -c \
-  "cd /app/services/api && node --input-type=module -e 'import { Keypair } from \"@stellar/stellar-sdk\"; console.log(Keypair.random().secret());'")
+  "cd /app && node --input-type=module -e 'import { Keypair } from \"@stellar/stellar-sdk\"; console.log(Keypair.random().secret());'")
 jwt_secret=$(docker run --rm --entrypoint node "$IMAGE" -e \
   "console.log(require('node:crypto').randomBytes(32).toString('hex'))")
 webhook_secret=$(docker run --rm --entrypoint node "$IMAGE" -e \
@@ -57,7 +57,7 @@ webhook_secret=$(docker run --rm --entrypoint node "$IMAGE" -e \
 api_key_secret=$(docker run --rm --entrypoint node "$IMAGE" -e \
   "console.log(require('node:crypto').randomBytes(32).toString('hex'))")
 dummy_contract=$(docker run --rm --entrypoint sh "$IMAGE" -c \
-  "cd /app/services/api && node --input-type=module -e 'import { StrKey } from \"@stellar/stellar-sdk\"; console.log(StrKey.encodeContract(Buffer.alloc(32, 1)));'")
+  "cd /app && node --input-type=module -e 'import { StrKey } from \"@stellar/stellar-sdk\"; console.log(StrKey.encodeContract(Buffer.alloc(32, 1)));'")
 
 CONTAINER_ID=$(docker run -d -p 127.0.0.1::3000 \
   -e SERVICE=api \

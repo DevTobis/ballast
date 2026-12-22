@@ -35,6 +35,10 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   being in `deploy/.env.prod.example`, and `caddy validate` on `deploy/Caddyfile`. Dummy values only (#772).
 
 ### Changed
+- **Production images (#767):** the service image holds one service's compiled output and production
+  dependencies, and runs `node` under `tini` with a `HEALTHCHECK` on the HTTP services. `SERVICE` is now a
+  build argument (`--build-arg SERVICE=keeper`), not a runtime variable. Migrations, seeds and operator
+  CLIs run from the new `tools` image. The indexer stops without waiting out its poll interval.
 - `services/api` now expires an unseen transaction intent 60 seconds after its envelope's `timeBounds.maxTime`
   instead of after a fixed age; envelopes without one keep the old rule. Needs database migration `0016`.
 - `price-guard`: the module comment now describes current behaviour only, and `contracts/price-guard/README.md`

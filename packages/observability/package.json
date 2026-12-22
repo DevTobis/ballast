@@ -6,6 +6,7 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": ["dist", "!dist/**/*.test.*", "!dist/**/__tests__", "!dist/**/__fixtures__"],
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc --noEmit",
