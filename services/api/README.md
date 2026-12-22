@@ -80,7 +80,13 @@ delivery is a POST with:
 A non-2xx answer is retried after 30s, 2m, 10m, 1h and 6h. After the sixth failed attempt the delivery is
 dead-lettered; see it under `GET /v1/webhooks/subscriptions/:id/deliveries` and requeue it with
 `POST /v1/webhooks/deliveries/:id/redeliver`. Delivery is at least once, so dedupe on
-`x-ballast-delivery`. Redirects are not followed, and URLs that resolve to private addresses are refused.
+`x-ballast-delivery`. Redirects are not followed, and URLs that resolve to a private or reserved address
+are refused. That covers every block of the IANA special-purpose IPv4 registry (loopback, private use,
+carrier-grade NAT, link-local, the TEST-NET documentation ranges, benchmarking, 6to4 relay, multicast and
+the reserved class E range) and the IPv6 forms that carry them, such as `::ffff:127.0.0.1`. A URL's port
+must be on the allowlist: `WEBHOOK_ALLOWED_PORTS` (comma-separated, e.g. `443,8443`), which defaults to
+443 only when `NODE_ENV=production` and to any port otherwise. A subscription (or a delivery) on another
+port is refused with `webhook URL port <n> is not allowed (allowed: …)`.
 
 An active subscription can be updated with `PATCH /v1/webhooks/subscriptions/:id` accepting optional `url` (re-validated against the private address filter) and `events`. Only the owning party can patch its subscription. The signing secret is retained unchanged and is omitted from the response.
 

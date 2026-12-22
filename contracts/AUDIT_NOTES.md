@@ -242,6 +242,15 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   `MAX_FUTURE_SKEW_S` (60s) ahead of the ledger, and a future-dated reading is never "fresh". Before
   this, `now.saturating_sub(observed_at)` made any future timestamp look zero seconds old, so a unit
   mix-up (milliseconds for seconds) or a skewed clock could pin a value as current indefinitely.
+- A reading is also rejected if its price is above `MAX_PRICE` (10^9 in the 7-decimal fixed point,
+  one cap for every asset). `within_band` and the daily and window move checks multiplied a price
+  difference by 10,000 with `overflow-checks` on, so a reading near `i128::MAX / 2` made that
+  multiplication trap: after it, every publish that left two fresh sources reverted until the large
+  reading aged out after `max_staleness_s` (#783). Those checks now use `checked_mul` and treat a
+  deviation they cannot represent as outside the band (`Degraded` for sources, `Halted` for a move),
+  and the median no longer adds two prices. A cap that applies to all assets is a limit for an asset
+  priced above 10^9 per unit; a per-asset limit would need a new field in `AssetGuardConfig` and a
+  migration of stored configs.
 - NAV is signed by the **price publisher's** key (`configure_issuer_key` registers it), because
   issuers publish unsigned data. The attestor key is the same key that is authorised to publish, so
   on-chain the signature adds no protection against a compromised publisher: it records who relayed
