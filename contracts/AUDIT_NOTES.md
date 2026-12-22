@@ -242,6 +242,15 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   `MAX_FUTURE_SKEW_S` (60s) ahead of the ledger, and a future-dated reading is never "fresh". Before
   this, `now.saturating_sub(observed_at)` made any future timestamp look zero seconds old, so a unit
   mix-up (milliseconds for seconds) or a skewed clock could pin a value as current indefinitely.
+- A reading is also rejected if its price is above `MAX_PRICE` (10^9 in the 7-decimal fixed point,
+  one cap for every asset). `within_band` and the daily and window move checks multiplied a price
+  difference by 10,000 with `overflow-checks` on, so a reading near `i128::MAX / 2` made that
+  multiplication trap: after it, every publish that left two fresh sources reverted until the large
+  reading aged out after `max_staleness_s` (#783). Those checks now use `checked_mul` and treat a
+  deviation they cannot represent as outside the band (`Degraded` for sources, `Halted` for a move),
+  and the median no longer adds two prices. A cap that applies to all assets is a limit for an asset
+  priced above 10^9 per unit; a per-asset limit would need a new field in `AssetGuardConfig` and a
+  migration of stored configs.
 - NAV is signed by the **price publisher's** key (`configure_issuer_key` registers it), because
   issuers publish unsigned data. The attestor key is the same key that is authorised to publish, so
   on-chain the signature adds no protection against a compromised publisher: it records who relayed
@@ -392,8 +401,16 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   ceilings (`DataKey::BorrowerDue`) and never shortens the expiry (`accept_and_settle`, `write_borrower_due`), rather than
   this trade's ceiling alone, which would strand every earlier trade's keeper or lender `unwind`.
   The sum is released by `unwind`, `default_close` and `default_at_maturity`
-  (`release_borrower_due`), so a closed trade stops counting toward what the next settle approves. A closed trade's share also stays spendable in the live
-  allowance until the next settle or expiry (#843).
+  (`release_borrower_due`), so a closed trade stops counting toward what the next settle approves.
+  What stays in the *live* allowance depends on who signed the closing call (#843). A
+  borrower-signed `unwind` shrinks it to the sum still owed on the borrower's other settled trades,
+  zero if none (`shrink_leg2_allowance`; skipped once the allowance has expired, because the token
+  refuses a positive approval in the past). A lender's or keeper's `unwind` spends only what the
+  trade owed, and `default_close` and `default_at_maturity` spend nothing, and the borrower signs
+  none of them, so the part of the trade's ceiling that was not spent stays spendable until the
+  next settle re-approves the accurate sum, a borrower-signed `unwind`, or expiry (at most about a
+  week past maturity). It can only be spent by `unwind` of a `Settled` trade of that borrower, so
+  it is not a loss by itself, but it is larger than the borrower owes.
 - **Terms.** `propose` holds a trade's term, counted from the proposal to `maturity_at`, to its
   `kind`: 24h for intraday, 48h for overnight, 30 days for term and for open. It also refuses a
   `rate_bps` above 10,000 (100% a year). Both are checked before the lender's allowance is granted.

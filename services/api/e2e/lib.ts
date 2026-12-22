@@ -4,7 +4,9 @@
  * with the customer's own key (the API never sees a secret), handed back to `POST /v1/tx/submit`.
  * Run them through `scripts/e2e-services.sh` / `scripts/e2e-liquidation.sh`, which supply the env.
  */
+import { randomBytes } from "node:crypto";
 import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
+import { signRequest } from "../src/apiKeys.js";
 
 export function required(name: string): string {
   const value = process.env[name];
@@ -43,6 +45,36 @@ export async function call<T>(method: string, path: string, token: string | null
   const text = await res.text();
   if (!res.ok) throw new Error(`${method} ${path} -> ${res.status}: ${text}`);
   return JSON.parse(text) as T;
+}
+
+export async function callSigned(
+  method: string,
+  path: string,
+  creds: { keyId: string; secret: string },
+  opts: { body?: unknown; timestamp?: string; nonce?: string } = {},
+): Promise<{ status: number; text: string }> {
+  const rawBody = opts.body !== undefined ? JSON.stringify(opts.body) : "";
+  const timestamp = opts.timestamp ?? String(Math.floor(Date.now() / 1000));
+  const nonce = opts.nonce ?? randomBytes(16).toString("hex");
+  const signature = signRequest(creds.secret, {
+    timestamp,
+    nonce,
+    method,
+    url: path,
+    rawBody,
+  });
+  const res = await fetch(`${API_URL}${path}`, {
+    method,
+    headers: {
+      ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
+      "x-api-key": creds.keyId,
+      "x-timestamp": timestamp,
+      "x-nonce": nonce,
+      "x-signature": signature,
+    },
+    body: opts.body !== undefined ? rawBody : undefined,
+  });
+  return { status: res.status, text: await res.text() };
 }
 
 function sign(xdr: string, keypair: Keypair): string {

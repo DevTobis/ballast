@@ -98,6 +98,27 @@ describe("GET /v1/tx/:hash", () => {
     expect(outcomeSpy).not.toHaveBeenCalled();
   });
 
+  it("does not echo the recorded exception of a failed settle attempt", async () => {
+    const storedIntent = {
+      txHash: TX_HASH,
+      kind: "credit_line.open",
+      refId: "line-123",
+      partyId: PARTY.partyId,
+      status: "pending",
+      ledger: null,
+      error: "request to https://rpc.internal.example/v1/SECRET-KEY failed",
+      createdAt: new Date(),
+      settledAt: null,
+    };
+    const app = buildServer({ config, db: createMockDb([storedIntent]), contracts: {} as ContractClients, chain: {} as ChainGateway });
+
+    const res = await app.inject({ method: "GET", url: `/v1/tx/${TX_HASH}`, headers: bearer(PARTY.account) });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().error).toBe("the last settlement attempt failed; it will be retried");
+    expect(res.body).not.toMatch(/internal|SECRET/);
+  });
+
   it("returns 404 for a transaction belonging to another party or not found", async () => {
     const foreignIntent = {
       txHash: TX_HASH,
