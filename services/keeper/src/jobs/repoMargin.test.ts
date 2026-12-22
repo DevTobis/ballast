@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { schema } from "@ballast/db";
 
 const { submitMock } = vi.hoisted(() => ({ submitMock: vi.fn() }));
@@ -57,6 +57,10 @@ beforeEach(() => {
   process.env.STELLAR_RPC_URL = "http://localhost:8000/soroban/rpc";
   process.env.STELLAR_HORIZON_URL = "http://localhost:8000";
   process.env.STELLAR_NETWORK_PASSPHRASE = "Standalone Network ; February 2017";
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("runRepoMarginJob", () => {
@@ -147,5 +151,32 @@ describe("runRepoMarginJob", () => {
 
     expect(result.errors).toEqual([{ id: "trade-1", message: "rpc down" }]);
     expect(inserted).toHaveLength(0);
+  });
+
+  it("reads at most KEEPER_READ_CONCURRENCY trades at once and keeps one failing read to its own row", async () => {
+    vi.stubEnv("KEEPER_READ_CONCURRENCY", "2");
+    let reading = 0;
+    let maxReading = 0;
+    const trades = Array.from({ length: 6 }, (_, i) => ({ id: `trade-${i}`, status: "settled", contractTradeId: String(i + 1) }));
+    const { db } = makeDb(new Map<unknown, unknown[]>([[schema.repoTrade, trades]]));
+    const c = {
+      trade: vi.fn(async (id: bigint) => {
+        reading++;
+        maxReading = Math.max(maxReading, reading);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        reading--;
+        if (id === 3n) throw new Error("rpc timeout");
+        return { status: "Settled", pendingMarginCall: false, cureDeadline: null, marginCallAmount: 0n };
+      }),
+      marginView: vi.fn().mockResolvedValue({ priceOk: true, state: "Healthy" }),
+      callMargin: vi.fn(),
+      defaultClose: vi.fn(),
+    };
+
+    const result = await runRepoMarginJob(db, c as any, signer as any, NOW);
+
+    expect(maxReading).toBe(2);
+    expect(result).toEqual({ processed: 0, skipped: 5, errors: [{ id: "trade-2", message: "rpc timeout" }] });
+    expect(c.marginView).toHaveBeenCalledTimes(5);
   });
 });

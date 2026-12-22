@@ -3,6 +3,7 @@
  * typed config instead of `process.env` directly (mirrors the pattern in
  * `@ballast/network-config`).
  */
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { StrKey } from "@stellar/stellar-sdk";
 import { loadNetworkConfig } from "@ballast/network-config";
@@ -172,9 +173,17 @@ export function loadApiConfig(rawEnv: NodeJS.ProcessEnv = process.env): ApiConfi
 
   const marginThresholds = parseMarginThresholds(env);
 
+  let jwtSigningSecret = env.JWT_SIGNING_SECRET ?? "";
+  if (!jwtSigningSecret && env.NODE_ENV !== "production") {
+    jwtSigningSecret = randomBytes(32).toString("hex");
+    console.warn(
+      "services/api: JWT_SIGNING_SECRET is unset outside production; generated an ephemeral secret (sessions will not survive a restart)",
+    );
+  }
+
   return {
     port: env.API_PORT ? Number(env.API_PORT) : 3000,
-    jwtSigningSecret: env.JWT_SIGNING_SECRET ?? "",
+    jwtSigningSecret,
     sep10ServerSecret: env.SEP10_SERVER_SECRET ?? "",
     sep10HomeDomain: env.SEP10_HOME_DOMAIN ?? "localhost",
     sep10WebAuthDomain: env.SEP10_WEB_AUTH_DOMAIN ?? env.SEP10_HOME_DOMAIN ?? "localhost",

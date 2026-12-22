@@ -48,13 +48,88 @@ export interface RpcClient {
   getHealth(): Promise<GetHealthResult>;
 }
 
+export interface WithRetryOptions {
+  attempts?: number;
+  baseDelayMs?: number;
+  /** Decide whether an error is worth retrying. Defaults to {@link isTransientRpcError}. */
+  isRetryable?: (err: unknown) => boolean;
+  /** Random source in [0, 1) for jitter; injectable so tests are deterministic. */
+  random?: () => number;
+}
+
+/** Node/undici error codes for connection-level failures that may succeed on a later attempt. */
+const TRANSIENT_ERROR_CODES = new Set([
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EPIPE",
+  "ERR_NETWORK",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+/** JSON-RPC error codes for requests that will fail identically on every attempt. */
+const PERMANENT_JSON_RPC_CODES = new Set([-32700, -32600, -32601, -32602]);
+
+function errorField(err: unknown, field: string): unknown {
+  return typeof err === "object" && err !== null ? (err as Record<string, unknown>)[field] : undefined;
+}
+
+function httpStatus(err: unknown): number | undefined {
+  const status =
+    errorField(err, "status") ??
+    errorField(err, "statusCode") ??
+    errorField(errorField(err, "response"), "status");
+  return typeof status === "number" ? status : undefined;
+}
+
 /**
- * Retries a flaky RPC call with exponential backoff. Public RPC endpoints drop connections and
- * rate-limit; one failed call should not abandon a whole poll when the next attempt would work.
+ * Default retry predicate: only transient failures are worth another attempt — network errors,
+ * timeouts, HTTP 429 and 5xx. Permanent errors (other 4xx, invalid params, out-of-range ledger)
+ * fail fast instead of burning the full backoff on every call. Unrecognized errors are not
+ * retried; the next poll cycle is the safety net for those.
+ */
+export function isTransientRpcError(err: unknown): boolean {
+  const status = httpStatus(err);
+  if (status !== undefined) return status === 429 || status >= 500;
+
+  const code = errorField(err, "code");
+  // -32603 is the JSON-RPC internal error, which may clear; the permanent codes above never do.
+  if (typeof code === "number") return code === -32603 && !PERMANENT_JSON_RPC_CODES.has(code);
+  if (typeof code === "string" && TRANSIENT_ERROR_CODES.has(code)) return true;
+
+  const cause = errorField(err, "cause");
+  if (cause !== undefined && cause !== err && isTransientRpcError(cause)) return true;
+
+  const name = errorField(err, "name");
+  if (name === "TimeoutError") return true;
+
+  const rawMessage = errorField(err, "message");
+  const message = err instanceof Error ? err.message : typeof rawMessage === "string" ? rawMessage : "";
+  return /\b429\b|\b5\d\d\b|too many requests|rate.?limit|timed? ?out|socket hang up|network|fetch failed|service unavailable|bad gateway|gateway timeout/i.test(
+    message,
+  );
+}
+
+/**
+ * Retries a flaky RPC call with exponential backoff and full jitter. Public RPC endpoints drop
+ * connections and rate-limit; one failed call should not abandon a whole poll when the next
+ * attempt would work. Permanent errors are thrown after a single attempt, and jitter keeps
+ * instances from retrying in lockstep after an outage.
  */
 export async function withRetry<T>(
   fn: () => Promise<T>,
-  { attempts = 4, baseDelayMs = 500 }: { attempts?: number; baseDelayMs?: number } = {},
+  {
+    attempts = 4,
+    baseDelayMs = 500,
+    isRetryable = isTransientRpcError,
+    random = Math.random,
+  }: WithRetryOptions = {},
 ): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -62,9 +137,10 @@ export async function withRetry<T>(
       return await fn();
     } catch (err) {
       lastError = err;
-      if (attempt < attempts - 1) {
-        await new Promise((resolve) => setTimeout(resolve, baseDelayMs * 2 ** attempt));
-      }
+      if (attempt >= attempts - 1 || !isRetryable(err)) throw err;
+      const capMs = baseDelayMs * 2 ** attempt;
+      const delayMs = Math.min(1, Math.max(0, random())) * capMs;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
   throw lastError;
