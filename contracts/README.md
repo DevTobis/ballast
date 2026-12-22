@@ -19,6 +19,35 @@ Every event these contracts publish (topics, payload order and types, emitter, c
 in [`EVENTS.md`](EVENTS.md). Payload order is a compatibility contract with `services/indexer` and
 `services/ledger`: read that file before you change an event.
 
+## Conventions
+
+What a number means, before you read any of the contracts. Each constant below is checked against the source it names.
+
+| Quantity | Type and unit | Constant | Defined in |
+|---|---|---|---|
+| Prices, collateral units, USDC and every other amount | `i128`, 7 decimal places: `1.0000000` is `10_000_000`, the same precision as a Stellar stroop, so a token balance reads straight into the same type | `PRICE_SCALE = 10_000_000` | [`common/src/price.rs`](common/src/price.rs) |
+| Basis points (haircuts, thresholds, rates, fees, bands, LTV) | `u32` in structs and arguments, `i128` inside the math; out of 10,000, so `10_000` is 100% | `BPS_DENOMINATOR = 10_000` | [`common/src/risk.rs`](common/src/risk.rs); `credit-line`, `repo-dvp` and `exit-desk` each declare a private copy with the same value |
+| Highest liquidation threshold | `u32` bps, 100% | `MAX_LIQUIDATION_BPS = 10_000` | [`common/src/margin.rs`](common/src/margin.rs) |
+| Highest annual rate of a credit line or a repo | `u32` bps a year, 100% | `MAX_RATE_BPS = 10_000` (declared in each of the two) | [`credit-line/src/lib.rs`](credit-line/src/lib.rs), [`repo-dvp/src/lib.rs`](repo-dvp/src/lib.rs) |
+| Highest haircut | `u32` bps, 100%; `validate_haircut_bps` refuses more when it is configured | `BPS_DENOMINATOR` | [`common/src/risk.rs`](common/src/risk.rs) |
+| Timestamps and durations | `u64` Unix seconds: `env.ledger().timestamp()`, and names ending `_s`, `_seconds` or `_at` | none | everywhere |
+| Ledger counts (storage TTLs, allowance expiry) | `u32` ledgers, about 5 seconds each; a ledger sequence number is used for TTLs, allowance expiry and "a later ledger" checks, never as a clock | `LEDGER_CLOSE_TIME_SECONDS = 5` | [`common/src/timelock.rs`](common/src/timelock.rs) |
+| Parameter timelock | `u64` seconds: 48 hours | `TIMELOCK_DELAY_SECONDS = 48 * 60 * 60` | [`common/src/timelock.rs`](common/src/timelock.rs) |
+| Execution grace after the timelock | `u64` seconds: 7 days, and the same span in ledgers | `GRACE_PERIOD_SECONDS = 7 * 24 * 60 * 60`, `GRACE_PERIOD_LEDGERS` | [`common/src/timelock.rs`](common/src/timelock.rs) |
+| Storage lifetime | `u32` ledgers: extended to 518,400 (about 30 days) once under 17,280 (about 1 day), for instance and persistent entries | `INSTANCE_EXTEND_TO_LEDGERS`, `INSTANCE_LIFETIME_THRESHOLD_LEDGERS`, `PERSISTENT_EXTEND_TO_LEDGERS`, `PERSISTENT_LIFETIME_THRESHOLD_LEDGERS` | [`common/src/ttl.rs`](common/src/ttl.rs) |
+| Ids | `u64`, minted from 0 and never reused; a queued change's id comes from `timelock::next_id`, one counter per contract instance (RepoDvP numbers its repo proposals from the same counter), and credit lines have their own `NextLineId` counter | none | [`common/src/timelock.rs`](common/src/timelock.rs), [`credit-line/src/lib.rs`](credit-line/src/lib.rs), [`repo-dvp/src/lib.rs`](repo-dvp/src/lib.rs) |
+| Collateral value | `units * price / PRICE_SCALE`, then `* (10_000 - haircut_bps) / 10_000`, each division rounding down so a position is never over-valued | none | `collateral_value` in [`common/src/risk.rs`](common/src/risk.rs) |
+| LTV | `u32` bps of debt over collateral value; `u32::MAX` when there is debt and no collateral value | none | `ltv_bps` in [`common/src/risk.rs`](common/src/risk.rs) |
+| Delays and windows of one contract | `u64` seconds: for example `MIN_CURE_S` (1 hour) and `CLOSE_GRACE_S` (7 days) on `credit-line`, `MARGIN_CURE_GRACE_SECONDS` and `DEFAULT_MATURITY_GRACE_SECONDS` (24 hours each) on `repo-dvp`, `QUOTE_TTL_SECONDS` (60) on `exit-desk`, `MAX_FUTURE_SKEW_S` (60) on `price-guard` | those names | each contract's `lib.rs` |
+
+### Failures
+
+A contract fails with `assert!` or `panic!` and a message that starts with the contract's name (`credit-line: draw would push the line past a healthy LTV`, `risk: haircut_bps cannot exceed 10000 bps (100%)`). The workspace builds release Wasm with `panic = "abort"` and no debug assertions, so on a deployed contract the message is not there and a failure shows as a trapped invocation. The message is visible in host tests, and `Cargo.toml` has a `release-with-logs` profile that turns debug assertions back on. A few shared failures raise a typed `ballast_common::Error` code instead, which a client can read from the deployed contract; see [Shared contract error codes](#shared-contract-error-codes-ballast-commonerror).
+
+### Events
+
+Events are published with `env.events().publish((Symbol, key), payload)` as a positional tuple, not with `#[contractevent]`, which soroban-sdk now prefers. Moving would change the on-chain encoding, so it has to ship with the indexer and ledger readers and a redeploy. [`EVENTS.md`](EVENTS.md) lists every event and says why, and each crate's `lib.rs` carries `#![allow(deprecated)]` for it.
+
 ## Differences from PRD section 8
 
 The PRD (`../PRD.md` §8) is the product doc and is untouched; this table is where the code
@@ -277,7 +306,7 @@ leaves every other asset on the same PriceGuard signature-checked:
 `PriceGuard` keeps every per-asset entry (`Config`, `Source`, `SourceNames`, `NavRecord`,
 `LastGood`, `RollingReference`, `RollingReferenceUpdated`, `Halted`, `PendingHaltValue`,
 `IssuerPubKey`, `AssetCode`, `RequireNavSignature`, `LastStatus`, `SourceAllowed`,
-`SourceMaxStaleness`) in persistent storage, one entry per key, with
+`SourceMaxStaleness`) in persistent storage (plus one `Assets` list of every configured asset), one entry per key, with
 the TTL extended (`ttl::extend_persistent`) whenever it is read or written. The instance entry,
 which every publish and every consumer's `guarded_price` loads, holds only the roles, a pending
 admin transfer and the timelock id counter, so its size no longer grows with the number of assets.
@@ -475,3 +504,21 @@ Rust string panic messages are stripped in release Wasm builds, rendering trappe
 Where `ballast-common` raises them today: `access::read_roles` and `custody::read_custody` (`NotInitialized`); `pause::require_not_paused` (`Paused`); `access::accept_admin`, `access::execute_role_change`, `upgrade::cancel_upgrade` and `upgrade::execute_upgrade` (`NotFound`); `access::execute_role_change` and `upgrade::execute_upgrade` (`TimelockNotElapsed`); `access::require_admin_or_keeper` (`Unauthorized`). Contract-specific checks still panic with prefixed strings (for example `credit-line: ...`) until each contract adopts these codes in a follow-up. A trapped call shows the code as `Error(Contract, #<code>)`, and a `try_` client call returns it as `Err(Ok(Error::from_contract_error(<code>)))`. The codes are part of the ABI: never renumber or reuse one.
 
 
+
+## Writing contract tests
+
+Use the shared `ballast-test-utils` dev-only crate (`contracts/test-utils`) instead of duplicating
+`MockToken` or `MockPriceGuard` in individual contract test files:
+
+```toml
+[dev-dependencies]
+ballast-test-utils = { path = "../test-utils" }
+```
+
+Import `ballast_test_utils::mock_token::{MockToken, MockTokenClient}` (supports `mint`, `balance`,
+`approve` with `expiration_ledger` enforcement, `allowance`, `transfer_from`, and `transfer`) and
+`ballast_test_utils::mock_price_guard::{MockPriceGuard, MockPriceGuardClient}`.
+
+## License
+
+All workspace crates inherit `license = "MIT"` from `contracts/Cargo.toml`, matching the repository's `LICENSE` file.

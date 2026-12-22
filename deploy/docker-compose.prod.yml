@@ -10,6 +10,20 @@ x-service: &service
     target: service
   restart: unless-stopped
   env_file: .env.prod
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: ${SERVICE_PIDS_LIMIT:-128}
+  mem_limit: ${SERVICE_MEM_LIMIT:-512m}
+  logging:
+    driver: json-file
+    options:
+      max-size: "${LOG_MAX_SIZE:-10m}"
+      max-file: "${LOG_MAX_FILE:-5}"
   depends_on:
     migrate:
       condition: service_completed_successfully
@@ -21,6 +35,15 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${POSTGRES_PIDS_LIMIT:-256}
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    logging:
+      driver: json-file
+      options:
+        max-size: "${LOG_MAX_SIZE:-10m}"
+        max-file: "${LOG_MAX_FILE:-5}"
     environment:
       POSTGRES_USER: ballast
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -114,6 +137,15 @@ services:
         VITE_API_URL: https://${API_DOMAIN}
         VITE_STELLAR_NETWORK_PASSPHRASE: ${STELLAR_NETWORK_PASSPHRASE}
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${CADDY_PIDS_LIMIT:-128}
+    mem_limit: ${CADDY_MEM_LIMIT:-256m}
+    logging:
+      driver: json-file
+      options:
+        max-size: "${LOG_MAX_SIZE:-10m}"
+        max-file: "${LOG_MAX_FILE:-5}"
     ports:
       - "80:80"
       - "443:443"

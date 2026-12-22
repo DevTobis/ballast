@@ -56,14 +56,24 @@ impl PriceGuardModel {
     }
 
     fn publish_nav(&mut self, value: i128, ts: u64) {
-        self.sources
-            .insert("issuer".to_string(), ModelSource { value, observed_at: ts });
+        self.sources.insert(
+            "issuer".to_string(),
+            ModelSource {
+                value,
+                observed_at: ts,
+            },
+        );
         self.evaluate();
     }
 
     fn publish_source(&mut self, name: &str, value: i128, ts: u64) {
-        self.sources
-            .insert(name.to_string(), ModelSource { value, observed_at: ts });
+        self.sources.insert(
+            name.to_string(),
+            ModelSource {
+                value,
+                observed_at: ts,
+            },
+        );
         self.evaluate();
     }
 
@@ -83,6 +93,33 @@ impl PriceGuardModel {
             && self.current_time.saturating_sub(s.observed_at) <= self.max_staleness_s
     }
 
+    /// A halted guard moves the held value back with the price, never further away.
+    fn follow_price_back(&mut self, fresh_values: &[i128]) {
+        let (Some(last), Some(pending)) = (self.last_good, self.pending_halt_value) else {
+            return;
+        };
+        let mut values = fresh_values.to_vec();
+        values.sort();
+        if values.len() < 2 {
+            return;
+        }
+        let (min, max) = (values[0], values[values.len() - 1]);
+        if min <= 0 || ((max - min) * 10_000) / min > self.band_bps as i128 {
+            return;
+        }
+        let len = values.len();
+        let median = if len % 2 == 1 {
+            values[len / 2]
+        } else {
+            (values[len / 2 - 1] + values[len / 2]) / 2
+        };
+        let between = median >= last.min(pending) && median <= last.max(pending);
+        let near = ((median - last).abs() * 10_000) / last <= self.daily_move_band_bps as i128;
+        if between || near {
+            self.pending_halt_value = Some(median);
+        }
+    }
+
     fn evaluate(&mut self) -> (PriceStatus, i128, usize) {
         let mut fresh_values: Vec<i128> = Vec::new();
         for s in self.sources.values() {
@@ -93,11 +130,20 @@ impl PriceGuardModel {
         let fresh_count = fresh_values.len();
 
         if self.halted {
-            return (PriceStatus::Halted, self.last_good.unwrap_or(0), fresh_count);
+            self.follow_price_back(&fresh_values);
+            return (
+                PriceStatus::Halted,
+                self.last_good.unwrap_or(0),
+                fresh_count,
+            );
         }
 
         if fresh_values.len() < 2 {
-            return (PriceStatus::Degraded, self.last_good.unwrap_or(0), fresh_count);
+            return (
+                PriceStatus::Degraded,
+                self.last_good.unwrap_or(0),
+                fresh_count,
+            );
         }
 
         fresh_values.sort();
@@ -113,7 +159,11 @@ impl PriceGuardModel {
         };
 
         if !within_band {
-            return (PriceStatus::Degraded, self.last_good.unwrap_or(0), fresh_count);
+            return (
+                PriceStatus::Degraded,
+                self.last_good.unwrap_or(0),
+                fresh_count,
+            );
         }
 
         if let Some(last) = self.last_good {
@@ -177,7 +227,8 @@ fn execute_and_assert_invariants(
     let start_time = 10_000u64;
     env.ledger().with_mut(|l| l.timestamp = start_time);
 
-    let mut model = PriceGuardModel::new(band_bps, daily_move_band_bps, max_staleness_s, start_time);
+    let mut model =
+        PriceGuardModel::new(band_bps, daily_move_band_bps, max_staleness_s, start_time);
     let sig = BytesN::from_array(&env, &[0u8; 64]);
 
     let mut prev_status: Option<PriceStatus> = None;
@@ -189,13 +240,19 @@ fn execute_and_assert_invariants(
         match op {
             Operation::PublishNav { value, time_skew } => {
                 let now = env.ledger().timestamp();
-                let ts = ((now as i64) + time_skew).clamp(1, (now + MAX_FUTURE_SKEW_S) as i64) as u64;
+                let ts =
+                    ((now as i64) + time_skew).clamp(1, (now + MAX_FUTURE_SKEW_S) as i64) as u64;
                 client.publish_nav(&publisher, &asset, value, &ts, &sig);
                 model.publish_nav(*value, ts);
             }
-            Operation::PublishSource { source_idx, value, time_skew } => {
+            Operation::PublishSource {
+                source_idx,
+                value,
+                time_skew,
+            } => {
                 let now = env.ledger().timestamp();
-                let ts = ((now as i64) + time_skew).clamp(1, (now + MAX_FUTURE_SKEW_S) as i64) as u64;
+                let ts =
+                    ((now as i64) + time_skew).clamp(1, (now + MAX_FUTURE_SKEW_S) as i64) as u64;
                 let name_str = SOURCE_NAMES[*source_idx % SOURCE_NAMES.len()];
                 let sym = Symbol::new(&env, name_str);
                 client.publish_source(&publisher, &asset, &sym, value, &ts);
@@ -203,7 +260,8 @@ fn execute_and_assert_invariants(
             }
             Operation::AdvanceTime { seconds } => {
                 let now = env.ledger().timestamp();
-                env.ledger().with_mut(|l| l.timestamp = now.saturating_add(*seconds));
+                env.ledger()
+                    .with_mut(|l| l.timestamp = now.saturating_add(*seconds));
                 model.advance_time(*seconds);
             }
             Operation::ConfirmHaltCleared => {
@@ -218,15 +276,19 @@ fn execute_and_assert_invariants(
         // Cross-check against the plain-Rust reference model
         assert_eq!(
             guarded.status, expected_status,
-            "Step {}: status mismatch with reference model", step_idx
+            "Step {}: status mismatch with reference model",
+            step_idx
         );
         assert_eq!(
             guarded.value, expected_value,
-            "Step {}: value mismatch with reference model", step_idx
+            "Step {}: value mismatch with reference model",
+            step_idx
         );
         assert_eq!(
-            guarded.sources.len() as usize, expected_fresh_count,
-            "Step {}: fresh sources count mismatch with reference model", step_idx
+            guarded.sources.len() as usize,
+            expected_fresh_count,
+            "Step {}: fresh sources count mismatch with reference model",
+            step_idx
         );
 
         // Invariant 1: status Ok implies at least two fresh sources
@@ -390,7 +452,6 @@ fn regression_invariant_3_halt_persists_across_valid_and_time_updates() {
     assert_eq!(cleared.value, jumped);
 }
 
-
 #[test]
 fn regression_invariant_4_degraded_and_halted_preserve_last_ok_value() {
     let (env, client, publisher, _risk, asset) = setup(50, 100, 3600);
@@ -429,55 +490,126 @@ fn regression_invariant_4_degraded_and_halted_preserve_last_ok_value() {
 fn regression_invariant_5_rapid_publish_and_time_advance_sequence() {
     // 30 operations sequence exercising random alternating publishes, staleness, and halts
     let ops = vec![
-        Operation::PublishNav { value: SCALE, time_skew: 0 },
-        Operation::PublishSource { source_idx: 0, value: SCALE, time_skew: 0 },
+        Operation::PublishNav {
+            value: SCALE,
+            time_skew: 0,
+        },
+        Operation::PublishSource {
+            source_idx: 0,
+            value: SCALE,
+            time_skew: 0,
+        },
         Operation::AdvanceTime { seconds: 100 },
-        Operation::PublishSource { source_idx: 1, value: SCALE + 10, time_skew: 0 },
-        Operation::PublishNav { value: SCALE + 20, time_skew: 0 },
+        Operation::PublishSource {
+            source_idx: 1,
+            value: SCALE + 10,
+            time_skew: 0,
+        },
+        Operation::PublishNav {
+            value: SCALE + 20,
+            time_skew: 0,
+        },
         Operation::AdvanceTime { seconds: 3500 }, // approaches staleness
-        Operation::PublishSource { source_idx: 0, value: SCALE + 25, time_skew: 0 },
-        Operation::PublishNav { value: SCALE * 2, time_skew: 0 }, // huge jump
-        Operation::PublishSource { source_idx: 0, value: SCALE * 2, time_skew: 0 }, // halt
+        Operation::PublishSource {
+            source_idx: 0,
+            value: SCALE + 25,
+            time_skew: 0,
+        },
+        Operation::PublishNav {
+            value: SCALE * 2,
+            time_skew: 0,
+        }, // huge jump
+        Operation::PublishSource {
+            source_idx: 0,
+            value: SCALE * 2,
+            time_skew: 0,
+        }, // halt
         Operation::AdvanceTime { seconds: 100 },
-        Operation::PublishSource { source_idx: 2, value: SCALE * 2, time_skew: 0 },
+        Operation::PublishSource {
+            source_idx: 2,
+            value: SCALE * 2,
+            time_skew: 0,
+        },
         Operation::ConfirmHaltCleared,
         Operation::AdvanceTime { seconds: 50 },
-        Operation::PublishNav { value: SCALE * 2, time_skew: 0 },
-        Operation::PublishSource { source_idx: 0, value: SCALE * 2, time_skew: 0 },
+        Operation::PublishNav {
+            value: SCALE * 2,
+            time_skew: 0,
+        },
+        Operation::PublishSource {
+            source_idx: 0,
+            value: SCALE * 2,
+            time_skew: 0,
+        },
     ];
     execute_and_assert_invariants(&ops, 50, 100, 3600);
 }
 
-#[test]
-fn regression_halt_clear_with_divergent_sources_rehalts() {
+/// Jumps by +5% from `SCALE` and latches the halt, then publishes `after` from both sources.
+fn halt_then_publish(after: i128) -> (Env, PriceGuardClient<'static>, Address, Address, i128) {
     let (env, client, publisher, risk, asset) = setup(50, 100, 3600);
     let sig = BytesN::from_array(&env, &[0u8; 64]);
     let now = env.ledger().timestamp();
     let redstone = Symbol::new(&env, "redston");
 
-    // Initial Ok
     client.publish_nav(&publisher, &asset, &SCALE, &now, &sig);
     client.publish_source(&publisher, &asset, &redstone, &SCALE, &now);
     assert_eq!(client.guarded_price(&asset).status, PriceStatus::Ok);
 
-    // Jump by +5% triggers halt, storing jumped as PendingHaltValue
     let jumped = SCALE * 105 / 100;
     client.publish_nav(&publisher, &asset, &jumped, &now, &sig);
     client.publish_source(&publisher, &asset, &redstone, &jumped, &now);
     assert_eq!(client.guarded_price(&asset).status, PriceStatus::Halted);
 
-    // While halted, sources are republished at original SCALE
     env.ledger().with_mut(|l| l.timestamp = now + 100);
     let later = env.ledger().timestamp();
-    client.publish_nav(&publisher, &asset, &SCALE, &later, &sig);
-    client.publish_source(&publisher, &asset, &redstone, &SCALE, &later);
-    assert_eq!(client.guarded_price(&asset).status, PriceStatus::Halted);
+    client.publish_nav(&publisher, &asset, &after, &later, &sig);
+    client.publish_source(&publisher, &asset, &redstone, &after, &later);
+    // Publishing never changes the price reported while halted.
+    let held = client.guarded_price(&asset);
+    assert_eq!(held.status, PriceStatus::Halted);
+    assert_eq!(held.value, SCALE);
 
-    // Human clears the halt, promoting `jumped` to LastGood.
-    // The current sources at `SCALE` move 5% away from new LastGood `jumped`, immediately re-halting.
-    client.confirm_halt_cleared(&risk, &asset);
-    let price = client.guarded_price(&asset);
-    assert_eq!(price.status, PriceStatus::Halted);
-    assert_eq!(price.value, jumped);
+    (env, client, risk, asset, jumped)
 }
 
+#[test]
+fn regression_halt_clear_after_a_reverted_spike_is_ok_at_the_current_price() {
+    let (_env, client, risk, asset, _jumped) = halt_then_publish(SCALE);
+    assert_eq!(client.halt_info(&asset).unwrap().pending, Some(SCALE));
+
+    client.confirm_halt_cleared(&risk, &asset);
+
+    let price = client.guarded_price(&asset);
+    assert_eq!(price.status, PriceStatus::Ok);
+    assert_eq!(price.value, SCALE);
+    assert_eq!(client.halt_info(&asset), None);
+}
+
+#[test]
+fn regression_halt_clear_after_a_partial_revert_promotes_the_current_price() {
+    let partial = SCALE * 103 / 100;
+    let (_env, client, risk, asset, _jumped) = halt_then_publish(partial);
+
+    client.confirm_halt_cleared(&risk, &asset);
+
+    // 3% is still a confirmed move: the operator vouched for up to 5%.
+    let price = client.guarded_price(&asset);
+    assert_eq!(price.status, PriceStatus::Ok);
+    assert_eq!(price.value, partial);
+}
+
+#[test]
+fn regression_halt_clear_never_adopts_a_move_further_than_the_one_shown() {
+    for further in [SCALE * 120 / 100, SCALE * 80 / 100] {
+        let (_env, client, risk, asset, jumped) = halt_then_publish(further);
+        assert_eq!(client.halt_info(&asset).unwrap().pending, Some(jumped));
+
+        client.confirm_halt_cleared(&risk, &asset);
+
+        let price = client.guarded_price(&asset);
+        assert_eq!(price.status, PriceStatus::Halted);
+        assert_eq!(price.value, jumped);
+        assert_eq!(client.halt_info(&asset).unwrap().pending, Some(further));
+    }
+}

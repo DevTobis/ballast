@@ -460,9 +460,89 @@ describe("withRetry", () => {
   });
 
   it("gives up after the configured attempts and rethrows the last error", async () => {
-    const fn = vi.fn().mockRejectedValue(new Error("rpc down"));
+    const fn = vi.fn().mockRejectedValue(new Error("503 rpc down"));
 
-    await expect(withRetry(fn, { attempts: 3, baseDelayMs: 1 })).rejects.toThrow("rpc down");
+    await expect(withRetry(fn, { attempts: 3, baseDelayMs: 1 })).rejects.toThrow("503 rpc down");
     expect(fn).toHaveBeenCalledTimes(3);
+  });
+
+  it("throws a non-retryable error after exactly one attempt", async () => {
+    const permanent = Object.assign(new Error("invalid params: startLedger out of range"), {
+      status: 400,
+    });
+    const fn = vi.fn().mockRejectedValue(permanent);
+
+    await expect(withRetry(fn, { attempts: 4, baseDelayMs: 1 })).rejects.toBe(permanent);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a JSON-RPC invalid-params error", async () => {
+    const fn = vi.fn().mockRejectedValue({ code: -32602, message: "invalid params" });
+
+    await expect(withRetry(fn, { attempts: 4, baseDelayMs: 1 })).rejects.toEqual({
+      code: -32602,
+      message: "invalid params",
+    });
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["HTTP 429", Object.assign(new Error("too many requests"), { status: 429 })],
+    ["HTTP 503", Object.assign(new Error("service unavailable"), { response: { status: 503 } })],
+    ["network error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })],
+    ["timeout", Object.assign(new Error("request timed out"), { code: "ETIMEDOUT" })],
+  ])("retries a transient %s", async (_label, err) => {
+    const fn = vi.fn().mockRejectedValueOnce(err).mockResolvedValue("ok");
+
+    await expect(withRetry(fn, { attempts: 2, baseDelayMs: 1 })).resolves.toBe("ok");
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it("honors a custom isRetryable predicate over the default", async () => {
+    const fn = vi.fn().mockRejectedValue(Object.assign(new Error("unavailable"), { status: 503 }));
+
+    await expect(
+      withRetry(fn, { attempts: 4, baseDelayMs: 1, isRetryable: () => false }),
+    ).rejects.toThrow("unavailable");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps jittered delays within the backoff cap", async () => {
+    vi.useFakeTimers();
+    try {
+      const fn = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("503"))
+        .mockRejectedValueOnce(new Error("503"))
+        .mockResolvedValue("ok");
+      // random() = 0.5 => delays of 50ms (cap 100) then 100ms (cap 200).
+      const promise = withRetry(fn, { attempts: 3, baseDelayMs: 100, random: () => 0.5 });
+
+      await vi.advanceTimersByTimeAsync(49);
+      expect(fn).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fn).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(fn).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(promise).resolves.toBe("ok");
+      expect(fn).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never delays past the cap even when random returns its maximum", async () => {
+    vi.useFakeTimers();
+    try {
+      const fn = vi.fn().mockRejectedValueOnce(new Error("503")).mockResolvedValue("ok");
+      const promise = withRetry(fn, { attempts: 2, baseDelayMs: 100, random: () => 1 });
+
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(promise).resolves.toBe("ok");
+      expect(fn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

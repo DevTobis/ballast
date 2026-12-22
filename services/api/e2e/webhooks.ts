@@ -1,113 +1,89 @@
+/**
+ * Drill for webhook delivery: a signed POST arrives, and a failing receiver gets a retry.
+ *
+ * The API refuses to deliver to loopback and private addresses, so the local receiver started here
+ * has to be reached through a public tunnel: point one at `WEBHOOK_RECEIVER_PORT` (default 4599)
+ * and set `WEBHOOK_RECEIVER_URL` to its public URL. The margin event is written straight to the
+ * `margin_event` table, the same row the services write and the API fans out from.
+ *
+ * Run via `scripts/e2e-webhooks.sh`.
+ */
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createDatabase, schema } from "@ballast/db";
 import { eq } from "drizzle-orm";
-import { getDb, schema } from "@ballast/db";
 import { verifyWebhook } from "../src/webhooks/signing.js";
-import { assert, borrower, call, login, step } from "./lib.js";
-
-async function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
-}
+import { assert, borrower, call, login, required, run, step, waitFor } from "./lib.js";
 
 async function main() {
+  const url = required("WEBHOOK_RECEIVER_URL");
+  const port = Number(process.env.WEBHOOK_RECEIVER_PORT ?? 4599);
   let respondStatus = 200;
   const received: Array<{ signature: string; body: string }> = [];
 
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
-    req.on("data", (c) => chunks.push(c));
+    req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
-      const body = Buffer.concat(chunks).toString("utf8");
-      const signature = String(req.headers["x-ballast-signature"] ?? "");
-      received.push({ signature, body });
+      received.push({
+        signature: String(req.headers["x-ballast-signature"] ?? ""),
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
       res.writeHead(respondStatus);
-      res.end(respondStatus === 200 ? "ok" : "error");
+      res.end();
     });
   });
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
 
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  const url = `http://127.0.0.1:${port}/hook`;
+  const session = await login(borrower);
+  const db = createDatabase();
+  const [line] = await db
+    .select()
+    .from(schema.creditLine)
+    .where(eq(schema.creditLine.borrowerId, session.partyId))
+    .limit(1);
+  assert(line, "the borrower has a credit line (run scripts/e2e-services.sh first)");
 
-  let subId: string | undefined;
+  step(`Subscribing ${url} to margin.state_changed`);
+  const sub = await call<{ id: string; secret: string }>("POST", "/v1/webhooks/subscriptions", session.token, {
+    url,
+    events: ["margin.state_changed"],
+  });
+
+  const emit = (fromState: string, toState: string, ltvBps: number) =>
+    db.insert(schema.marginEvent).values({ creditLineId: line.id, fromState, toState, ltvBps });
+
   try {
-    step("Logging in as borrower");
-    const session = await login(borrower);
-
-    step(`Subscribing to margin.state_changed at ${url}`);
-    const sub = await call<{ id: string; secret: string }>("POST", "/v1/webhooks", session.token, {
-      url,
-      events: ["margin.state_changed"],
-    });
-    subId = sub.id;
-
-    const db = getDb();
-    const [line] = await db
-      .select()
-      .from(schema.creditLine)
-      .where(eq(schema.creditLine.borrowerId, session.partyId))
-      .limit(1);
-    assert(line, "borrower has no credit line to emit margin_event for");
-
-    step("1. Trigger margin.state_changed and verify signed delivery");
-    await db.insert(schema.marginEvent).values({
-      creditLineId: line.id,
-      fromState: "Healthy",
-      toState: "Warning",
-      ltvBps: 7200,
-    });
-
-    const deadline = Date.now() + 30_000;
-    while (received.length === 0 && Date.now() < deadline) {
-      await sleep(500);
-    }
-    assert(received.length >= 1, "timed out waiting for webhook delivery");
-    const first = received[0];
+    step("A signed delivery arrives");
+    await emit("Healthy", "Warning", 7200);
+    const first = await waitFor("a delivery", async () => received[0], (d) => d !== undefined);
     assert(
-      verifyWebhook(sub.secret, first.signature, first.body),
-      "x-ballast-signature failed verifyWebhook",
+      verifyWebhook(sub.secret, first.signature, first.body, Math.floor(Date.now() / 1000)),
+      "x-ballast-signature does not verify",
     );
 
-    step("2. Switch receiver to 500 and confirm retry is recorded in deliveries");
+    step("A receiver answering 500 gets a retry, visible in the delivery list");
     respondStatus = 500;
-    await db.insert(schema.marginEvent).values({
-      creditLineId: line.id,
-      fromState: "Warning",
-      toState: "MarginCall",
-      ltvBps: 8100,
-    });
-
-    const retryDeadline = Date.now() + 30_000;
-    let retried = false;
-    while (!retried && Date.now() < retryDeadline) {
-      const { deliveries } = await call<{ deliveries: Array<{ attempts: number; status: string }> }>(
-        "GET",
-        `/v1/webhooks/${sub.id}/deliveries`,
-        session.token,
-      );
-      if (deliveries.some((d) => d.attempts >= 1 && d.status !== "delivered")) {
-        retried = true;
-        break;
-      }
-      await sleep(500);
-    }
-    assert(retried, "timed out waiting for failed delivery retry");
-
-    step("Webhooks e2e drill passed");
+    await emit("Warning", "MarginCall", 8100);
+    await waitFor(
+      "a failed attempt",
+      () =>
+        call<{ deliveries: Array<{ attempts: number; status: string }> }>(
+          "GET",
+          `/v1/webhooks/subscriptions/${sub.id}/deliveries`,
+          session.token,
+        ),
+      ({ deliveries }) => deliveries.some((d) => d.attempts >= 1 && d.status !== "delivered"),
+    );
   } finally {
-    if (subId) {
-      try {
-        const session = await login(borrower);
-        await call<unknown>("DELETE", `/v1/webhooks/${subId}`, session.token);
-      } catch {
-        // best-effort cleanup
-      }
-    }
+    await fetch(`${process.env.API_URL ?? "http://localhost:3000"}/v1/webhooks/subscriptions/${sub.id}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${session.token}` },
+    });
     server.close();
   }
+
+  console.log(">>> Webhook delivery E2E passed.");
+  process.exit(0);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+run(main);

@@ -176,6 +176,8 @@ export interface DeliverOptions {
   now?: Date;
   secretKey: string;
   allowHttp?: boolean;
+  /** Ports a subscriber URL may use; unset means any (see `webhookAllowedPorts`). */
+  allowedPorts?: readonly number[];
   fetchImpl?: typeof fetch;
   resolve?: ResolveAll;
   log?: (message: string, fields?: Record<string, unknown>) => void;
@@ -188,7 +190,7 @@ export interface DeliverTally {
 }
 
 export async function deliverDue(db: Database, options: DeliverOptions): Promise<DeliverTally> {
-  const { secretKey, allowHttp = false, fetchImpl = fetch, resolve, log = () => {} } = options;
+  const { secretKey, allowHttp = false, allowedPorts, fetchImpl = fetch, resolve, log = () => {} } = options;
   const now = options.now ?? new Date();
   const tally: DeliverTally = { delivered: 0, retried: 0, dead: 0 };
 
@@ -228,7 +230,7 @@ export async function deliverDue(db: Database, options: DeliverOptions): Promise
     }
 
     try {
-      const url = await assertSafeWebhookUrl(sub.url, { allowHttp, resolve });
+      const url = await assertSafeWebhookUrl(sub.url, { allowHttp, allowedPorts, resolve });
       const body = JSON.stringify(delivery.payload);
       const timestampS = Math.floor(now.getTime() / 1000);
       const res = await fetchImpl(url, {
@@ -240,7 +242,7 @@ export async function deliverDue(db: Database, options: DeliverOptions): Promise
           "content-type": "application/json",
           "x-ballast-event": delivery.event,
           "x-ballast-delivery": delivery.id,
-          "x-ballast-signature": signWebhook(decryptSecret(sub.secretCiphertext, secretKey), timestampS, body),
+          "x-ballast-signature": signWebhook(decryptSecret(sub.secretCiphertext, secretKey, "WEBHOOK_SECRET_KEY"), timestampS, body),
         },
         body,
       });

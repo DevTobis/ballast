@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildServer } from "./index.js";
+import { MISSING_BODY_ERROR, buildServer } from "./index.js";
 
 const TOKEN = "gateway-test-token-0123456789abcdef0123456789";
 const AUTH = { "x-internal-token": TOKEN };
@@ -222,5 +222,94 @@ describe("issuer-gateway internal endpoints", () => {
       }),
       expect.stringContaining("audit log insert failed"),
     );
+  });
+});
+
+// #925: a request with no body used to reach `const { assetCode } = req.body` and come back as
+// 500 "Cannot destructure property ... of 'req.body' as it is undefined".
+describe("issuer-gateway: a missing or non-object body is a 400, on every route", () => {
+  const ROUTES = [
+    ["authorize", "/internal/issuers/spiko/authorize"],
+    ["sep8-approve", "/internal/issuers/etherfuse/sep8-approve"],
+    ["lien-freeze", "/internal/issuers/franklin/lien-freeze"],
+    ["lien-release", "/internal/issuers/spiko/lien-release"],
+    ["redeem", "/internal/issuers/etherfuse/redeem"],
+  ] as const;
+
+  // How each bad body is sent. `payload: undefined` sends nothing at all.
+  const JSON_HEADERS = { ...AUTH, "content-type": "application/json" };
+  const BAD_BODIES = [
+    ["no body", { headers: AUTH }],
+    ["a null body", { headers: JSON_HEADERS, payload: "null" }],
+    ["an array", { headers: JSON_HEADERS, payload: "[]" }],
+    ["an array of objects", { headers: JSON_HEADERS, payload: '[{"assetCode":"EUTBL"}]' }],
+    ["a bare string", { headers: JSON_HEADERS, payload: '"EUTBL"' }],
+    ["a bare number", { headers: JSON_HEADERS, payload: "42" }],
+    ["a bare boolean", { headers: JSON_HEADERS, payload: "true" }],
+    ["a text body", { headers: { ...AUTH, "content-type": "text/plain" }, payload: "assetCode=EUTBL" }],
+  ] as const;
+
+  const cases = ROUTES.flatMap(([route, url]) =>
+    BAD_BODIES.map(([what, request]) => ({ route, url, what, request })),
+  );
+
+  it.each(cases)("$route with $what", async ({ url, request }) => {
+    const { db, auditRows } = fakeDb();
+    const app = buildServer(db, TOKEN);
+
+    const res = await app.inject({ method: "POST", url, ...request });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: MISSING_BODY_ERROR });
+    // Nothing was asked of the issuer, and nothing was written to the audit log.
+    expect(fetch).not.toHaveBeenCalled();
+    expect(auditRows).toHaveLength(0);
+  });
+
+  it("covers all five routes the server registers", () => {
+    expect(ROUTES).toHaveLength(5);
+    expect(cases).toHaveLength(40);
+  });
+
+  it.each(ROUTES)("%s without the token is still a 401, body or no body", async (_route, url) => {
+    const { db } = fakeDb();
+    const app = buildServer(db, TOKEN);
+    const res = await app.inject({ method: "POST", url });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "missing or invalid internal token" });
+  });
+
+  it("says what is wrong in the message", () => {
+    expect(MISSING_BODY_ERROR).toBe("request body must be a JSON object");
+  });
+
+  it("still serves a well-formed request on every route", async () => {
+    const bodies: Record<string, Record<string, string>> = {
+      authorize: { assetCode: "EUTBL", holderAddress: "GHOLDER" },
+      "sep8-approve": { assetCode: "CETES", txXdr: "AAAA" },
+      "lien-freeze": { assetCode: "BENJI", holderAddress: "GHOLDER", units: "100" },
+      "lien-release": { assetCode: "EUTBL", lienRef: "lien-1" },
+      redeem: { assetCode: "CETES", units: "5", destination: "GDEST" },
+    };
+    for (const [route, url] of ROUTES) {
+      const { db } = fakeDb();
+      const app = buildServer(db, TOKEN);
+      const res = await app.inject({ method: "POST", url, headers: AUTH, payload: bodies[route] });
+      expect([route, res.statusCode]).toEqual([route, 200]);
+    }
+  });
+
+  it("an empty JSON object passes this check: field validation is a separate concern", async () => {
+    // `{}` is a JSON object, so the guard lets it through. authorize then calls the issuer with
+    // undefined fields; this pins that the guard is about the body's shape and nothing more.
+    const { db } = fakeDb();
+    const app = buildServer(db, TOKEN);
+    const res = await app.inject({
+      method: "POST",
+      url: "/internal/issuers/spiko/authorize",
+      headers: AUTH,
+      payload: {},
+    });
+    expect(res.statusCode).not.toBe(400);
   });
 });

@@ -34,6 +34,8 @@ export interface OnChainRepoMargin {
   state: "Healthy" | "Warning" | "MarginCall" | "Liquidation";
   /** False when the guarded price is not usable; the other fields are then zero. */
   priceOk: boolean;
+  /** False when the trade is not in `Settled` status; the other fields are then zero. */
+  settled: boolean;
 }
 
 /** The parts of the on-chain `RepoTrade` the keeper reads. */

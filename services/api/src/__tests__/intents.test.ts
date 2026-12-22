@@ -19,6 +19,7 @@ function makeDb(rows: Map<unknown, unknown[]>, claimRows: unknown[] = [{}]) {
   const chain = (data: unknown[]): any => {
     const promise: any = Promise.resolve(data);
     promise.where = () => chain(data);
+    promise.orderBy = () => chain(data);
     promise.limit = () => chain(data);
     return promise;
   };
@@ -190,7 +191,7 @@ describe("sweepPendingIntents", () => {
 
     const tally = await sweepPendingIntents(db, chainWith({ status: "NOT_FOUND" }), noContracts);
 
-    expect(tally).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0 });
+    expect(tally).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0, remaining: 0 });
     expect(updated).toContainEqual({ table: schema.creditLine, set: { status: "failed" } });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(true);
   });
@@ -208,7 +209,7 @@ describe("sweepPendingIntents", () => {
 
     const tally = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 1 });
+    expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 1, remaining: 0 });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(false);
     expect(updated).not.toContainEqual({ table: schema.creditLine, set: { status: "failed" } });
   });
@@ -226,14 +227,14 @@ describe("sweepPendingIntents", () => {
 
     const first = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(first).toEqual({ settled: 0, failed: 0, expired: 0, errors: 1 });
+    expect(first).toEqual({ settled: 0, failed: 0, expired: 0, errors: 1, remaining: 0 });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(false);
     expect(updated).not.toContainEqual({ table: schema.creditLine, set: { status: "failed" } });
 
     linesDown = false;
     const second = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(second).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0 });
+    expect(second).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0, remaining: 0 });
   });
 
   it("rolls the expiry claim back when the book update fails, so a later sweep retries it", async () => {
@@ -259,13 +260,13 @@ describe("sweepPendingIntents", () => {
 
     const first = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(first).toEqual({ settled: 0, failed: 0, expired: 0, errors: 1 });
+    expect(first).toEqual({ settled: 0, failed: 0, expired: 0, errors: 1, remaining: 0 });
     expect(updated.some((u) => u.table === schema.txIntent && u.set.status === "expired")).toBe(false);
 
     linesDown = false;
     const second = await sweepPendingIntents(db, chain, noContracts);
 
-    expect(second).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0 });
+    expect(second).toEqual({ settled: 0, failed: 0, expired: 1, errors: 0, remaining: 0 });
     expect(updated).toContainEqual({ table: schema.creditLine, set: { status: "failed" } });
   });
 
@@ -274,7 +275,7 @@ describe("sweepPendingIntents", () => {
 
     const tally = await sweepPendingIntents(db, chainWith({ status: "NOT_FOUND" }), noContracts);
 
-    expect(tally).toEqual({ settled: 0, failed: 0, expired: 0, errors: 0 });
+    expect(tally).toEqual({ settled: 0, failed: 0, expired: 0, errors: 0, remaining: 0 });
     expect(updated).toHaveLength(0);
   });
 
@@ -287,7 +288,30 @@ describe("sweepPendingIntents", () => {
       noContracts,
     );
 
-    expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0 });
+    expect(tally).toEqual({ settled: 1, failed: 0, expired: 0, errors: 0, remaining: 0 });
+  });
+
+  it("bounds a single pass to 200 intents, caps concurrency at 5, and reports remaining backlog", async () => {
+    const intents = Array.from({ length: 500 }, (_, i) => intent({ txHash: `tx-${i}` }));
+    const { db } = makeDb(new Map([[schema.txIntent, intents]]));
+    let active = 0;
+    let maxActive = 0;
+    const chain = {
+      outcome: vi.fn(async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 1));
+        active--;
+        return { status: "SUCCESS", ledger: 5, returnValue: 1n };
+      }),
+    } as unknown as ChainGateway;
+
+    const tally = await sweepPendingIntents(db, chain, noContracts);
+
+    expect(tally).toEqual({ settled: 200, failed: 0, expired: 0, errors: 0, remaining: 300 });
+    expect(chain.outcome).toHaveBeenCalledTimes(200);
+    expect(maxActive).toBeLessThanOrEqual(5);
+    expect(maxActive).toBeGreaterThan(1);
   });
 });
 

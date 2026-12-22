@@ -1,6 +1,7 @@
 {
   "name": "ballast",
   "private": true,
+  "license": "MIT",
   "description": "Collateral and liquidity network for Stellar RWAs.",
   "engines": {
     "node": ">=22.12",
@@ -13,9 +14,11 @@
     "test": "turbo run test",
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
-    "db:migrate": "pnpm --filter @ballast/db migrate"
+    "db:migrate": "pnpm --filter @ballast/db migrate",
+    "test:scripts": "bats scripts/test"
   },
   "devDependencies": {
+    "bats": "^1.13.0",
     "turbo": "^2.3.0",
     "typescript": "^5.7.0"
   },
