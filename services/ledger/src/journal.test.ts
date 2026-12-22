@@ -61,6 +61,33 @@ describe("recordDoubleEntry", () => {
 });
 
 describe("recordJournalEntry", () => {
+  const entry = { refType: "draw", refId: "id", account: "a", ccy: "USDC" };
+
+  it("inserts a debit-only row with seven decimal places", async () => {
+    const { db, inserted } = fakeDb();
+
+    await recordJournalEntry(db, { ...entry, debit: 5_0000000n, credit: 0n });
+
+    expect(inserted).toEqual([{ ...entry, debit: "5.0000000", credit: "0.0000000" }]);
+  });
+
+  it("inserts a credit-only row with seven decimal places", async () => {
+    const { db, inserted } = fakeDb();
+
+    await recordJournalEntry(db, { ...entry, debit: 0n, credit: 5_0000000n });
+
+    expect(inserted).toEqual([{ ...entry, debit: "0.0000000", credit: "5.0000000" }]);
+  });
+
+  it("rejects a negative debit without inserting a row", async () => {
+    const { db, inserted } = fakeDb();
+
+    await expect(recordJournalEntry(db, { ...entry, debit: -1n, credit: 0n })).rejects.toThrow(
+      "entry amounts must not be negative",
+    );
+    expect(inserted).toHaveLength(0);
+  });
+
   it("rejects a row that is both a debit and a credit leg", async () => {
     const { db } = fakeDb();
     await expect(

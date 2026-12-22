@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { Keypair } from "@stellar/stellar-sdk";
 
-const { fireSpy, simulateReadMock, loggerErrorSpy } = vi.hoisted(() => ({
+const { fireSpy, simulateReadMock, loggerErrorSpy, loggerInfoSpy, loggerWarnSpy } = vi.hoisted(() => ({
   fireSpy: vi.fn(),
   simulateReadMock: vi.fn(),
   loggerErrorSpy: vi.fn(),
+  loggerInfoSpy: vi.fn(),
+  loggerWarnSpy: vi.fn(),
 }));
 
 vi.mock("@ballast/observability", async (importOriginal) => {
@@ -15,8 +17,8 @@ vi.mock("@ballast/observability", async (importOriginal) => {
     createConsoleAlerter: () => ({ fire: fireSpy }),
     createLogger: () => ({
       error: loggerErrorSpy,
-      info: vi.fn(),
-      warn: vi.fn(),
+      info: loggerInfoSpy,
+      warn: loggerWarnSpy,
       debug: vi.fn(),
     }),
   };
@@ -124,14 +126,24 @@ const sendSigner = {
   sign: vi.fn(async (xdr: string) => `signed:${xdr}`),
 };
 
+/** The fixtures were recorded on Thursday 2026-10-08; NAV age is judged against this clock. */
+const RECORDED_AT = new Date("2026-10-08T12:00:00Z");
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(RECORDED_AT);
   fireSpy.mockClear();
   loggerErrorSpy.mockClear();
+  loggerInfoSpy.mockClear();
+  loggerWarnSpy.mockClear();
   sendSigner.sign.mockClear();
   stubRedstone();
   stubIssuerHttp();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe("runPriceUpdateCycle", () => {
   it("records observations + a snapshot, and publishes an attested NAV and the feed", async () => {
@@ -348,5 +360,67 @@ describe("runPriceUpdateCycle", () => {
         expect.objectContaining({ reason: expect.stringContaining("disagree by 2 bps") }),
       );
     });
+  });
+});
+
+describe("NAV age against the asset's navSchedule", () => {
+  const shadowEnv = { ...TEST_ENV, PRICE_GUARD_PUBLISH: "false" } as NodeJS.ProcessEnv;
+  const spikoNavAt = (updatedAt: string) =>
+    stubIssuerHttp({
+      "https://public-api.spiko.io/v0/net-asset-values/USTBL/latest": jsonResponse({
+        ...fixture("spiko-ustbl-latest.json"),
+        updatedAt,
+      }),
+    });
+  const ustbl = (navSchedule: string) => makeAsset({ code: "USTBL", issuerCode: "spiko", navSchedule });
+  const navAlerts = () => fireSpy.mock.calls.filter(([, payload]) => payload.source === "issuer NAV");
+  const navObservation = (db: ReturnType<typeof makeDb>) =>
+    (db.values.mock.calls as unknown as Array<[Record<string, unknown>]>).map(([row]) => row).find((row) => row.source === "issuer_nav");
+
+  it("does not alert on a weekday fund's Friday NAV on Sunday, and logs it as an expected weekend gap", async () => {
+    vi.setSystemTime(new Date("2026-10-11T12:00:00Z")); // Sunday
+    spikoNavAt("2026-10-09T14:58:02.763Z"); // Friday
+    const db = makeDb();
+
+    await runPriceUpdateCycle(db as any, null, null, [ustbl("weekday")], vi.fn(), shadowEnv);
+
+    expect(navAlerts()).toEqual([]);
+    expect(navObservation(db)).toMatchObject({ stale: false });
+    expect(loggerInfoSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "USTBL", navSchedule: "weekday" }),
+      "price-guard: USTBL: expected stale (weekend)",
+    );
+  });
+
+  it("alerts on a Tuesday NAV still current on Thursday, and marks the observation stale", async () => {
+    vi.setSystemTime(new Date("2026-10-15T12:00:00Z")); // Thursday
+    spikoNavAt("2026-10-13T14:58:02.763Z"); // Tuesday
+    const db = makeDb();
+
+    await runPriceUpdateCycle(db as any, null, null, [ustbl("weekday")], vi.fn(), shadowEnv);
+
+    expect(navAlerts()).toEqual([
+      [
+        "price_degraded",
+        {
+          assetId: "asset-1",
+          code: "USTBL",
+          source: "issuer NAV",
+          reason: "issuer NAV from 2026-10-13T14:58:02.000Z was due an update by 2026-10-15T00:00:00.000Z (navSchedule weekday)",
+        },
+      ],
+    ]);
+    expect(navObservation(db)).toMatchObject({ stale: true });
+  });
+
+  it("alerts on the same weekend gap when the schedule is daily", async () => {
+    vi.setSystemTime(new Date("2026-10-11T12:00:00Z")); // Sunday
+    spikoNavAt("2026-10-09T14:58:02.763Z"); // Friday
+    const db = makeDb();
+
+    await runPriceUpdateCycle(db as any, null, null, [ustbl("daily")], vi.fn(), shadowEnv);
+
+    expect(navAlerts()).toHaveLength(1);
+    expect(navObservation(db)).toMatchObject({ stale: true });
   });
 });
