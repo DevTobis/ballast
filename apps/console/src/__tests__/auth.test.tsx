@@ -83,3 +83,58 @@ describe("AuthProvider.login failure branches", () => {
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null")).toEqual(result.current.session);
   });
 });
+
+describe("AuthProvider session restore and logout", () => {
+  const stored = { token: "stored-jwt", partyId: "party-9", stellarAccount: ACCOUNT };
+
+  it("restores a valid stored session on mount", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    expect(result.current.session).toEqual(stored);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null")).toEqual(stored);
+  });
+
+  it("starts logged out when nothing is stored", () => {
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    expect(result.current.session).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it("discards corrupt JSON and removes the storage key", () => {
+    localStorage.setItem(STORAGE_KEY, "not json");
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    expect(result.current.session).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it("logout clears the session state and the stored value", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    expect(result.current.session).toEqual(stored);
+
+    act(() => result.current.logout());
+
+    expect(result.current.session).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it("throws when useAuth is used outside an AuthProvider", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() => renderHook(() => useAuth())).toThrow("useAuth must be used inside AuthProvider");
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  // Tracked by the linked bug issues; kept as todos until those land.
+  it.todo("discards stored JSON that parses but has the wrong shape (see the linked bug issue)");
+  it.todo("redirects to /login after a reload when the stored session is invalid");
+});

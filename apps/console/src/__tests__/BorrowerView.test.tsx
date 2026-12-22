@@ -330,6 +330,7 @@ describe("BorrowerView page", () => {
     const pledgeSpy = vi.spyOn(api, "pledge").mockResolvedValue({
       txHash: "cccc1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa1111bbbb2222",
       xdr: "AAAA_PLEDGE_XDR",
+      pledgeId: "pledge-new",
     });
 
     render(<BorrowerView />);
@@ -369,8 +370,6 @@ describe("BorrowerView page", () => {
           units: "250000000",
           custodyMode: "escrow",
           status: "active",
-          pledgedAt: "2026-10-01T00:00:00Z",
-          releasedAt: null,
         },
         {
           id: "pledge-released-2",
@@ -379,8 +378,6 @@ describe("BorrowerView page", () => {
           units: "100000000",
           custodyMode: "escrow",
           status: "released",
-          pledgedAt: "2026-10-01T00:00:00Z",
-          releasedAt: "2026-10-02T00:00:00Z",
         },
       ],
     });

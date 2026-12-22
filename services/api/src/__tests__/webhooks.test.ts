@@ -1,13 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { schema, type Database } from "@ballast/db";
 import type { ApiConfig } from "../config.js";
 import type { ContractClients } from "../contract-clients.js";
 import { buildServer } from "../server.js";
 import { signSessionToken } from "../session-token.js";
 import { BACKOFF_S, MAX_ATTEMPTS, deliverDue, eventsForMarginTransition, fanOutRecentEvents } from "../webhooks/outbox.js";
-import { decryptSecret, encryptSecret } from "../webhooks/secretBox.js";
+import { decryptSecret, encryptSecret, isValidSecretKey } from "../webhooks/secretBox.js";
 import { SIGNATURE_TOLERANCE_S, signWebhook, verifyWebhook } from "../webhooks/signing.js";
-import { assertSafeWebhookUrl, isPrivateAddress } from "../webhooks/ssrf.js";
+import { assertSafeWebhookUrl, isPrivateAddress, webhookAllowedPorts } from "../webhooks/ssrf.js";
 import { createFakeDb } from "./fake-db.js";
 
 const KEY = "ab".repeat(32);
@@ -56,6 +56,52 @@ describe("secretBox", () => {
     flipped[0] ^= 1;
     expect(() => decryptSecret([iv, tag, flipped.toString("base64")].join("."), KEY)).toThrow();
   });
+
+  it("names the variable the caller passes when the key is malformed", () => {
+    const boxed = encryptSecret("whsec-123", KEY);
+    expect(() => encryptSecret("x", "not-hex", "API_KEY_SECRET_KEY")).toThrow(
+      "API_KEY_SECRET_KEY must be 32 bytes as 64 hex characters",
+    );
+    expect(() => decryptSecret(boxed, "ab".repeat(31), "WEBHOOK_SECRET_KEY")).toThrow(
+      "WEBHOOK_SECRET_KEY must be 32 bytes as 64 hex characters",
+    );
+  });
+
+  it("uses a generic message when no variable name is given", () => {
+    expect(() => encryptSecret("x", "not-hex")).toThrow("secret box key must be 32 bytes as 64 hex characters");
+  });
+
+  it("validates 64-char hex keys and rejects invalid lengths, non-hex, and empty", () => {
+    expect(isValidSecretKey("a".repeat(64))).toBe(true);
+    expect(isValidSecretKey("ABCDEF0123456789".repeat(4))).toBe(true);
+    expect(isValidSecretKey("a".repeat(63))).toBe(false);
+    expect(isValidSecretKey("a".repeat(65))).toBe(false);
+    expect(isValidSecretKey("g".repeat(64))).toBe(false);
+    expect(isValidSecretKey("")).toBe(false);
+  });
+
+  it("throws on bad key in encryptSecret and uses a unique random IV per call", () => {
+    expect(() => encryptSecret("whsec-123", "bad-key")).toThrow(/64 hex characters/);
+    const first = encryptSecret("same-plaintext", KEY);
+    const second = encryptSecret("same-plaintext", KEY);
+    expect(first).not.toBe(second);
+    expect(decryptSecret(first, KEY)).toBe("same-plaintext");
+    expect(decryptSecret(second, KEY)).toBe("same-plaintext");
+  });
+
+  it("throws on malformed boxes in decryptSecret", () => {
+    expect(() => decryptSecret("", KEY)).toThrow(/malformed webhook secret/);
+    expect(() => decryptSecret("a.b", KEY)).toThrow(/malformed webhook secret/);
+    // Note: decryptSecret destructures the first 3 dot-separated parts; "a.b.c.d" passes
+    // the missing-part check and throws in createDecipheriv / setAuthTag.
+    expect(() => decryptSecret("a.b.c.d", KEY)).toThrow();
+  });
+
+  it("round-trips Unicode plaintext", () => {
+    const unicode = "whsec-🔑-héllo-世界";
+    const boxed = encryptSecret(unicode, KEY);
+    expect(decryptSecret(boxed, KEY)).toBe(unicode);
+  });
 });
 
 describe("delivery signatures", () => {
@@ -83,6 +129,130 @@ describe("SSRF guard", () => {
   it.each(["93.184.216.34", "8.8.8.8", "2606:4700:4700::1111"])("treats %s as public", (ip) =>
     expect(isPrivateAddress(ip)).toBe(false),
   );
+
+  // Every block of the IANA IPv4 special-purpose registry, as its first and last address, and the
+  // address on each side of it, which must stay public.
+  it.each([
+    ["0.0.0.0/8", "0.0.0.0", "0.255.255.255"],
+    ["10.0.0.0/8", "10.0.0.0", "10.255.255.255"],
+    ["100.64.0.0/10", "100.64.0.0", "100.127.255.255"],
+    ["127.0.0.0/8", "127.0.0.0", "127.255.255.255"],
+    ["169.254.0.0/16", "169.254.0.0", "169.254.255.255"],
+    ["172.16.0.0/12", "172.16.0.0", "172.31.255.255"],
+    ["192.0.0.0/24", "192.0.0.0", "192.0.0.255"],
+    ["192.0.2.0/24 (TEST-NET-1)", "192.0.2.0", "192.0.2.255"],
+    ["192.31.196.0/24 (AS112-v4)", "192.31.196.0", "192.31.196.255"],
+    ["192.52.193.0/24 (AMT)", "192.52.193.0", "192.52.193.255"],
+    ["192.88.99.0/24 (6to4 relay)", "192.88.99.0", "192.88.99.255"],
+    ["192.168.0.0/16", "192.168.0.0", "192.168.255.255"],
+    ["192.175.48.0/24 (AS112)", "192.175.48.0", "192.175.48.255"],
+    ["198.18.0.0/15", "198.18.0.0", "198.19.255.255"],
+    ["198.51.100.0/24 (TEST-NET-2)", "198.51.100.0", "198.51.100.255"],
+    ["203.0.113.0/24 (TEST-NET-3)", "203.0.113.0", "203.0.113.255"],
+    ["224.0.0.0/4 (multicast)", "224.0.0.0", "239.255.255.255"],
+    ["240.0.0.0/4 (reserved)", "240.0.0.0", "255.255.255.255"],
+  ])("treats all of %s as private", (_block, first, last) => {
+    expect(isPrivateAddress(first)).toBe(true);
+    expect(isPrivateAddress(last)).toBe(true);
+  });
+
+  it.each([
+    "1.0.0.1", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "126.255.255.255", "128.0.0.0",
+    "169.253.255.255", "169.255.0.0", "172.15.255.255", "172.32.0.0", "191.255.255.255", "192.0.1.0",
+    "192.0.3.0", "192.31.195.255", "192.31.197.0", "192.52.192.255", "192.52.194.0", "192.88.98.255",
+    "192.88.100.0", "192.167.255.255", "192.169.0.0", "192.175.47.255", "192.175.49.0", "198.17.255.255",
+    "198.20.0.0", "198.51.99.255", "198.51.101.0", "203.0.112.255", "203.0.114.0", "223.255.255.255",
+  ])("treats %s, next to a reserved block, as public", (ip) => expect(isPrivateAddress(ip)).toBe(false));
+
+  it.each([
+    "::ffff:7f00:1", "::ffff:c0a8:101", "::ffff:c000:201", "::ffff:cb00:7105", "::ffff:a00:1",
+    "0:0:0:0:0:ffff:7f00:1", "::ffff:192.0.2.1", "::7f00:1", "::808:808", "::",
+  ])("treats the IPv6 form %s of a private or reserved IPv4 address as private", (ip) =>
+    expect(isPrivateAddress(ip)).toBe(true),
+  );
+
+  it.each(["::ffff:808:808", "::ffff:8.8.8.8", "::ffff:5db8:d822"])("treats the mapped public address %s as public", (ip) =>
+    expect(isPrivateAddress(ip)).toBe(false),
+  );
+
+  it.each([
+    "https://192.0.2.1/x",
+    "https://203.0.113.5/x",
+    "https://198.51.100.7/x",
+    "https://192.88.99.1/x",
+    "https://[::ffff:127.0.0.1]/x",
+    "https://[::ffff:169.254.169.254]/latest/meta-data",
+    "https://2130706433/x",
+    "https://0x7f.1/x",
+  ])("rejects the URL %s as private", async (url) => {
+    await expect(assertSafeWebhookUrl(url, { resolve: PUBLIC_RESOLVE })).rejects.toThrow(/private/);
+  });
+
+  it.each(["192.0.2.1", "203.0.113.5", "198.51.100.1"])("rejects a name that resolves to the documentation address %s", async (ip) => {
+    await expect(assertSafeWebhookUrl("https://evil.example.com/x", { resolve: async () => [ip] })).rejects.toThrow(/private/);
+  });
+
+  describe("ports", () => {
+    const only443 = { allowedPorts: [443], resolve: PUBLIC_RESOLVE };
+
+    it("accepts the default https port and an explicit 443", async () => {
+      await expect(assertSafeWebhookUrl("https://hooks.example.com/x", only443)).resolves.toBeInstanceOf(URL);
+      await expect(assertSafeWebhookUrl("https://hooks.example.com:443/x", only443)).resolves.toBeInstanceOf(URL);
+    });
+
+    it.each(["6379", "5432", "8443", "80", "1", "65535"])("refuses port %s when only 443 is allowed, and says why", async (port) => {
+      await expect(assertSafeWebhookUrl(`https://hooks.example.com:${port}/x`, only443)).rejects.toThrow(
+        new RegExp(`port ${port} is not allowed \\(allowed: 443\\)`),
+      );
+    });
+
+    it("counts plain http as port 80", async () => {
+      await expect(
+        assertSafeWebhookUrl("http://hooks.example.com/x", { allowHttp: true, ...only443 }),
+      ).rejects.toThrow(/port 80 is not allowed/);
+      await expect(
+        assertSafeWebhookUrl("http://hooks.example.com/x", { allowHttp: true, allowedPorts: [80], resolve: PUBLIC_RESOLVE }),
+      ).resolves.toBeInstanceOf(URL);
+    });
+
+    it("accepts every port in a longer list and names them all when it refuses", async () => {
+      const options = { allowedPorts: [443, 8443], resolve: PUBLIC_RESOLVE };
+      await expect(assertSafeWebhookUrl("https://hooks.example.com:8443/x", options)).resolves.toBeInstanceOf(URL);
+      await expect(assertSafeWebhookUrl("https://hooks.example.com:9443/x", options)).rejects.toThrow(/allowed: 443, 8443/);
+    });
+
+    it("leaves ports unrestricted when no list is given", async () => {
+      await expect(assertSafeWebhookUrl("https://hooks.example.com:6379/x", { resolve: PUBLIC_RESOLVE })).resolves.toBeInstanceOf(URL);
+    });
+
+    it("checks the port before it resolves the name", async () => {
+      const resolve = vi.fn(PUBLIC_RESOLVE);
+      await expect(assertSafeWebhookUrl("https://hooks.example.com:6379/x", { allowedPorts: [443], resolve })).rejects.toThrow(/port/);
+      expect(resolve).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("WEBHOOK_ALLOWED_PORTS", () => {
+    it("defaults to 443 only in production and to no limit elsewhere", () => {
+      expect(webhookAllowedPorts({ NODE_ENV: "production" })).toEqual([443]);
+      expect(webhookAllowedPorts({ NODE_ENV: "development" })).toBeUndefined();
+      expect(webhookAllowedPorts({})).toBeUndefined();
+    });
+
+    it("treats an empty or blank value as unset", () => {
+      expect(webhookAllowedPorts({ NODE_ENV: "production", WEBHOOK_ALLOWED_PORTS: "" })).toEqual([443]);
+      expect(webhookAllowedPorts({ NODE_ENV: "production", WEBHOOK_ALLOWED_PORTS: "  " })).toEqual([443]);
+    });
+
+    it("reads a comma-separated list, with spaces, and applies it in every environment", () => {
+      expect(webhookAllowedPorts({ NODE_ENV: "production", WEBHOOK_ALLOWED_PORTS: "443, 8443" })).toEqual([443, 8443]);
+      expect(webhookAllowedPorts({ WEBHOOK_ALLOWED_PORTS: "8080" })).toEqual([8080]);
+    });
+
+    it.each(["abc", "0", "65536", "443,", "443;8443", "-1", "4.5", "0x1bb", "443,,8443"])("refuses %j instead of leaving the check off", (value) => {
+      expect(() => webhookAllowedPorts({ WEBHOOK_ALLOWED_PORTS: value })).toThrow(/WEBHOOK_ALLOWED_PORTS/);
+    });
+  });
 
   it("accepts an https URL that resolves publicly", async () => {
     await expect(assertSafeWebhookUrl("https://hooks.example.com/ballast", { resolve: PUBLIC_RESOLVE })).resolves.toBeInstanceOf(URL);
@@ -211,6 +381,16 @@ describe("deliverDue", () => {
     expect(updates[0].set).toMatchObject({ status: "delivered", attempts: 1 });
   });
 
+  it("records WEBHOOK_SECRET_KEY as the failure when the delivery key is malformed", async () => {
+    const { db, updates } = setup(delivery());
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+
+    await deliverDue(db, { now, secretKey: "not-hex", fetchImpl, resolve: PUBLIC_RESOLVE });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(updates[0].set).toMatchObject({ lastError: "WEBHOOK_SECRET_KEY must be 32 bytes as 64 hex characters" });
+  });
+
   it("reschedules a failed delivery with backoff", async () => {
     const { db, updates } = setup(delivery({ attempts: 1 }));
     const fetchImpl = vi.fn(async () => new Response(null, { status: 503 })) as unknown as typeof fetch;
@@ -249,6 +429,25 @@ describe("deliverDue", () => {
 
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(updates[0].set.lastError).toMatch(/private/);
+  });
+
+  it("never calls a subscriber on a port outside the allowed list", async () => {
+    const { db, updates } = setup(delivery(), subscription({ url: "https://hooks.example.com:6379/x" }));
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+
+    await deliverDue(db, { now, secretKey: KEY, fetchImpl, resolve: PUBLIC_RESOLVE, allowedPorts: [443] });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(updates[0].set.lastError).toMatch(/port 6379 is not allowed/);
+  });
+
+  it("calls a subscriber on an allowed port", async () => {
+    const { db } = setup(delivery(), subscription({ url: "https://hooks.example.com:8443/x" }));
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+
+    const tally = await deliverDue(db, { now, secretKey: KEY, fetchImpl, resolve: PUBLIC_RESOLVE, allowedPorts: [443, 8443] });
+
+    expect(tally.delivered).toBe(1);
   });
 
   it("dead-letters immediately when the subscription is gone or inactive", async () => {
@@ -315,6 +514,56 @@ describe("webhook routes", () => {
       const res = await app.inject({ method: "POST", url: "/v1/webhooks/subscriptions", headers: authed, payload });
       expect(res.statusCode).toBe(400);
     }
+  });
+
+  describe("ports", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("refuses a subscription on a port outside WEBHOOK_ALLOWED_PORTS with a message that says so", async () => {
+      vi.stubEnv("WEBHOOK_ALLOWED_PORTS", "443");
+      const res = await server().inject({
+        method: "POST", url: "/v1/webhooks/subscriptions", headers: authed,
+        payload: { url: "https://93.184.216.34:6379/x", events: ["margin.call_issued"] },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(/port 6379 is not allowed \(allowed: 443\)/);
+    });
+
+    it("defaults to 443 only in production", async () => {
+      vi.stubEnv("NODE_ENV", "production");
+      const res = await server().inject({
+        method: "POST", url: "/v1/webhooks/subscriptions", headers: authed,
+        payload: { url: "https://93.184.216.34:8443/x", events: ["margin.call_issued"] },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(/port 8443 is not allowed/);
+    });
+
+    it("accepts a subscription on a listed port", async () => {
+      vi.stubEnv("WEBHOOK_ALLOWED_PORTS", "443,8443");
+      const sub = { id: "sub-1", partyId: PARTY, url: "https://93.184.216.34:8443/x", events: ["margin.call_issued"], secretCiphertext: "iv.tag.ct", active: true, createdAt: new Date() };
+      const res = await server(config, [[schema.webhookSubscription, [sub]]]).inject({
+        method: "POST", url: "/v1/webhooks/subscriptions", headers: authed,
+        payload: { url: sub.url, events: ["margin.call_issued"] },
+      });
+      expect(res.statusCode).toBe(201);
+    });
+
+    it("applies the list when a subscription's URL is changed", async () => {
+      vi.stubEnv("WEBHOOK_ALLOWED_PORTS", "443");
+      const sub = { id: "sub-patch", partyId: PARTY, url: "https://93.184.216.34/old", events: ["margin.call_issued"], secretCiphertext: "c", active: true, createdAt: new Date() };
+      const res = await server(config, [[schema.webhookSubscription, [sub]]]).inject({
+        method: "PATCH", url: "/v1/webhooks/subscriptions/sub-patch", headers: authed,
+        payload: { url: "https://93.184.216.34:5432/new" },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(/port 5432 is not allowed/);
+    });
+
+    it("stops the API from starting on a malformed list", () => {
+      vi.stubEnv("WEBHOOK_ALLOWED_PORTS", "https");
+      expect(() => server()).toThrow(/WEBHOOK_ALLOWED_PORTS/);
+    });
   });
 
   it("creates a subscription, returns the signing secret once and keeps it out of the listing", async () => {
