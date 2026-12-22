@@ -31,7 +31,7 @@ import type { RepoDvpClient } from "@ballast/contract-clients";
 import type { KmsSigner } from "@ballast/operator-signing";
 import { signAndSubmit, type NetworkSubmissionConfig } from "./submit.js";
 import { mapWithConcurrency, readConcurrency } from "./pool.js";
-import { emptyResult, type JobResult } from "./types.js";
+import { emptyResult, recordRowError, type JobResult } from "./types.js";
 
 const IN_CALL_BAND = new Set(["MarginCall", "Liquidation"]);
 
@@ -91,7 +91,11 @@ export async function runRepoMarginJob(
       const deadline = onChain.cureDeadline != null ? Number(onChain.cureDeadline) : null;
 
       if (onChain.pendingMarginCall && inBand && deadline !== null && now.getTime() / 1000 >= deadline) {
-        await signAndSubmit(signer, await repoDvpClient.defaultClose(keeper, id), network);
+        await signAndSubmit(signer, await repoDvpClient.defaultClose(keeper, id), network, {
+          job: "repo-margin",
+          line: trade.id,
+          call: "default_close",
+        });
         await db.update(schema.repoTrade).set({ status: "defaulted" }).where(eq(schema.repoTrade.id, trade.id));
         result.processed++;
         continue;
@@ -99,7 +103,11 @@ export async function runRepoMarginJob(
 
       if (inBand !== onChain.pendingMarginCall) {
         // Either a call has to be opened, or the open one has been cured by the price.
-        await signAndSubmit(signer, await repoDvpClient.callMargin(keeper, id), network);
+        await signAndSubmit(signer, await repoDvpClient.callMargin(keeper, id), network, {
+          job: "repo-margin",
+          line: trade.id,
+          call: "call_margin",
+        });
         const after = await repoDvpClient.trade(id);
 
         if (after.pendingMarginCall && after.cureDeadline != null) {
@@ -126,7 +134,7 @@ export async function runRepoMarginJob(
 
       result.skipped++; // healthy with no call, or a call still inside its cure window
     } catch (err) {
-      result.errors.push({ id: trade.id, message: err instanceof Error ? err.message : String(err) });
+      recordRowError(result, trade.id, err);
     }
   }
 

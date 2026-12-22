@@ -14,7 +14,9 @@ import { loadNetworkConfig } from "@ballast/network-config";
 import type { AssetConfig } from "@ballast/domain-types";
 import type { PriceGuardClient } from "@ballast/contract-clients";
 import { getIndependentFeedAdapter, getIssuerNavAdapter } from "./adapters/registry.js";
+import { divergenceBps } from "./divergence.js";
 import { attestNav } from "./navAttestor.js";
+import { assessNavAge } from "./navSchedule.js";
 import { scaledToDecimalString } from "./scaled.js";
 import { submitSignedTx, type KmsSigner, type SubmitResult } from "@ballast/operator-signing";
 
@@ -43,13 +45,6 @@ async function settle(asset: AssetConfig, source: string, read: Promise<Reading>
     logger.error({ err, assetId: asset.id, code: asset.code }, `price-guard: ${asset.code}: ${reason}`);
     return undefined;
   }
-}
-
-/** Absolute disagreement between two readings, in basis points of the first. */
-function divergenceBps(a: bigint, b: bigint): number {
-  if (a === 0n) return Number.POSITIVE_INFINITY;
-  const diff = a > b ? a - b : b - a;
-  return Number((diff * 10_000n) / a);
 }
 
 /**
@@ -83,6 +78,19 @@ export async function runPriceUpdateCycle(
         continue;
       }
 
+      // Whether the NAV is older than the asset's publication schedule allows (see navSchedule.ts).
+      // A gap the schedule explains, such as a weekday fund over a weekend, is logged, not alerted.
+      const navAge = nav ? assessNavAge(asset.navSchedule, nav.ts, Math.floor(Date.now() / 1000)) : undefined;
+      if (navAge?.stale) {
+        alerter.fire("price_degraded", { assetId: asset.id, code: asset.code, source: "issuer NAV", reason: navAge.reason });
+        logger.warn({ assetId: asset.id, code: asset.code, navTs: nav!.ts }, `price-guard: ${asset.code}: ${navAge.reason}`);
+      } else if (navAge?.expected) {
+        logger.info(
+          { assetId: asset.id, code: asset.code, navTs: nav!.ts, navSchedule: asset.navSchedule },
+          `price-guard: ${asset.code}: ${navAge.expected}`,
+        );
+      }
+
       let navSig: Buffer | undefined;
       let navAttestError: { source: string; reason: string } | undefined;
       if (!shadow && signer && nav) {
@@ -102,7 +110,7 @@ export async function runPriceUpdateCycle(
           value: scaledToDecimalString(nav.value),
           observedAt: new Date(nav.ts * 1000),
           signature: navSig ? navSig.toString("base64") : null,
-          stale: false,
+          stale: navAge?.stale ?? false,
         }).onConflictDoNothing();
       }
       if (feed) {

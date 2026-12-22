@@ -7,6 +7,7 @@ import { createOperatorSigner, type KmsSigner } from "@ballast/operator-signing"
 import { executeJobWithLock, PostgresLockProvider, type LockProvider } from "./lock.js";
 import { createJobQueue } from "./jobQueue.js";
 import { readConcurrency } from "./jobs/pool.js";
+import { isDryRun } from "./jobs/submit.js";
 import { runRepoUnwindJob } from "./jobs/repoUnwind.js";
 import { runRepoMarginJob } from "./jobs/repoMargin.js";
 import { runCureExpiryJob } from "./jobs/cureExpiry.js";
@@ -35,6 +36,9 @@ export async function createKeeperContext(): Promise<KeeperContext> {
   const network = loadNetworkConfig();
   const signer = await createOperatorSigner("keeper", network.networkPassphrase);
   readConcurrency(); // a bad KEEPER_READ_CONCURRENCY fails at startup, not on the first job run
+  if (isDryRun()) {
+    logger.warn("keeper: KEEPER_DRY_RUN=true, jobs log the transactions they would submit and sign or send nothing");
+  }
 
   const creditLineClient = new CreditLineClient({
     network,

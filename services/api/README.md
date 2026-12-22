@@ -3,6 +3,9 @@
 REST API for the console and for institutions. Two ways to authenticate; everything except `/healthz`, `/readyz`,
 `/v1/openapi.json`, `GET /v1/assets*` and `GET /v1/public/markets` needs one of them.
 
+For production reverse-proxy (`TRUST_PROXY`) and browser CORS (`CONSOLE_ORIGIN`) configuration behind Caddy,
+see [`deploy/README.md` (Client addresses and CORS)](../../deploy/README.md#client-addresses-and-cors).
+
 ## OpenAPI specification
 
 An OpenAPI 3.1 document is served at `GET /v1/openapi.json` (unauthenticated). It describes all transaction-building POST routes (`/v1/credit-lines`, `/v1/exit`, `/v1/repo`), documenting request body shapes, 201 response envelopes (`{ xdr, txHash, ... }`), and field formats. All monetary amounts are documented as decimal strings (representing 7-decimal fixed-point integers scaled by 10^7, matching Stellar stroop format).
@@ -22,12 +25,17 @@ You get an HS256 JWT (12h) to send as `Authorization: Bearer <jwt>`.
 Create a key while signed in with a session:
 
 ```
-POST /v1/api-keys   { "label": "ops" }   ->   { "keyId": "bk_…", "secret": "…" }
+POST /v1/api-keys   { "label": "ops", "expiresInDays": 90 }   ->   { "keyId": "bk_…", "secret": "…", "expiresAt": "…" }
 ```
 
 The secret is shown once. Keys can only be created, listed (`GET /v1/api-keys`) and revoked
 (`DELETE /v1/api-keys/:keyId`) with a session, never with a key. To rotate, create the new key, move
 traffic over, then revoke the old one.
+
+`expiresInDays` (1-365) is optional; without it the key never expires. An expired key gets
+`401 api key authentication failed: expired` and no longer counts towards the 10 active keys. It
+stays in the list with its `expiresAt`. During the last 7 days, authenticated responses carry an
+`x-api-key-expires-at` header.
 
 Send these headers on every request:
 
@@ -80,7 +88,13 @@ delivery is a POST with:
 A non-2xx answer is retried after 30s, 2m, 10m, 1h and 6h. After the sixth failed attempt the delivery is
 dead-lettered; see it under `GET /v1/webhooks/subscriptions/:id/deliveries` and requeue it with
 `POST /v1/webhooks/deliveries/:id/redeliver`. Delivery is at least once, so dedupe on
-`x-ballast-delivery`. Redirects are not followed, and URLs that resolve to private addresses are refused.
+`x-ballast-delivery`. Redirects are not followed, and URLs that resolve to a private or reserved address
+are refused. That covers every block of the IANA special-purpose IPv4 registry (loopback, private use,
+carrier-grade NAT, link-local, the TEST-NET documentation ranges, benchmarking, 6to4 relay, multicast and
+the reserved class E range) and the IPv6 forms that carry them, such as `::ffff:127.0.0.1`. A URL's port
+must be on the allowlist: `WEBHOOK_ALLOWED_PORTS` (comma-separated, e.g. `443,8443`), which defaults to
+443 only when `NODE_ENV=production` and to any port otherwise. A subscription (or a delivery) on another
+port is refused with `webhook URL port <n> is not allowed (allowed: …)`.
 
 An active subscription can be updated with `PATCH /v1/webhooks/subscriptions/:id` accepting optional `url` (re-validated against the private address filter) and `events`. Only the owning party can patch its subscription. The signing secret is retained unchanged and is omitted from the response.
 
@@ -98,6 +112,16 @@ refreshed every 12 hours, and screening fails closed (`503`) if no copy younger 
 A match records a `compliance_check`, writes `sanctions.match` to the audit log and holds the party
 until a person reviews it. This is a strict name and address screen, so it will miss spelling variants;
 it is a first control, not a substitute for a commercial screening provider.
+
+A name matches only as a whole: the same words in any order, ignoring case, punctuation and legal-form
+words (`Ltd`, `Corp`, ...), so a short alias such as `ETA` or `BNC` is screened but a party called
+`ETA Holdings` is not a match for it. A listed name is left out of the screen only when there is nothing
+to match on: no letters or digits, a word of one or two characters, digits alone, or a single generic
+word (`BANK`, `TRADING`, a name particle such as `ABU` or `AL`). Every load logs `sanctions list loaded`
+with the number of rows, of name keys screened, of names left out and why (`skippedByReason`), and of
+listings that have no name left to screen for (`entriesWithoutScreenedName`); `SanctionsList.skipped`
+lists the names themselves. On the OFAC files of 2026-12-17 this leaves 62 of about 44,000 names out;
+the earlier rule of at least five characters left out 943 and left 119 listings with no matchable name.
 
 KYB itself is a person's decision, made outside the API:
 
@@ -146,6 +170,29 @@ When a party is held or screening cannot proceed, the API returns:
 | `403` | `compliance hold: KYB is <status>` | The party's KYB verification is not `approved` (e.g. `pending`, `rejected`, `suspended`). | Contact platform operator. Operators update status via `pnpm --filter @ballast/db compliance kyb <partyId> approved <provider> <ref>`. |
 | `403` | `compliance hold: sanctions screening needs review` | The party's legal name or Stellar account matched an entry on the OFAC SDN list and has not been cleared. | Contact platform operator. Operators review matches and clear false positives via `pnpm --filter @ballast/db compliance clear <partyId> <reviewer> "<reason>"`. |
 | `503` | `sanctions list unavailable: <detail>` | The OFAC SDN list could not be loaded and there is no last good copy recent enough to keep screening against. Fails closed. | Wait for SDN list sync or check upstream network connectivity. |
+
+### Checking a party's own status
+
+`GET /v1/compliance/status` tells the caller (session or API key) where it stands, so the console can
+show a banner and support does not need the database. It only reads: it never screens and never writes.
+
+```json
+{
+  "kybStatus": "approved",
+  "sanctions": { "result": "clear", "checkedAt": "2026-10-08T12:00:00.000Z" },
+  "enforced": true,
+  "allowed": true,
+  "screeningDue": false
+}
+```
+
+- `sanctions.result` is `clear`, `match` or `none` (never screened). Match details, entity IDs and list
+  names are never returned.
+- `enforced` is `false` when `COMPLIANCE_ENFORCED=false`. The gate is off then, so `allowed` is always `true`.
+- `allowed` is whether the gate lets the party through on what is recorded now.
+- `screeningDue` is `true` when the next gated call screens the party first: KYB is approved, there is no
+  match, and there is no `clear` younger than the 24-hour TTL. That screening can still place a hold, or
+  answer `503` if the list cannot be loaded.
 
 ### Screening cache TTL and false-positive resolution
 
@@ -219,7 +266,7 @@ Possible statuses: `pending`, `settled`, `failed`, `expired`.
 Request amounts go through `positiveAmount` (string of digits only or safe positive integer parsed to `BigInt`).
 Zero, negative numbers, empty strings, hex strings, and unsafe floating-point numbers past `Number.MAX_SAFE_INTEGER` are rejected with 400.
 For fields where zero is legal (e.g. `repoTradeActionSchema.contractTradeId`), `nonNegativeAmount` is used.
-Responses that touch on-chain values serialise `BigInt` fields as plain integer-digit strings via `bigint-json.ts`.
+Responses that touch on-chain values serialise `BigInt` fields as plain integer-digit strings (see [The BigInt JSON serialiser](#the-bigint-json-serialiser)).
 Routes that return raw database rows (positions, reports, webhook payloads) return decimal strings
 instead. The two forms look different and must not be mixed without conversion.
 
@@ -280,8 +327,11 @@ decimalStringToScaled("123.4567890"); // 1234567890n
 
 ### The BigInt JSON serialiser
 
-`bigint-json.ts` installs `BigInt.prototype.toJSON` to emit every `BigInt` as its plain
-integer-digit string. This means `10000000n` becomes `"10000000"`, **not** `"1.0000000"`.
+`buildServer` sets a reply serializer (`serializeReply` in `bigint-json.ts`) that emits every `BigInt`
+as its plain integer-digit string. This means `10000000n` becomes `"10000000"`, **not** `"1.0000000"`.
+It works the same in production and under `app.inject`, and `BigInt.prototype` is not patched, so code
+that calls `JSON.stringify` itself on a value that may hold a `BigInt` must pass `bigintReplacer`
+(the CSV report does); without it `JSON.stringify` throws.
 Decimal strings appear only where routes return raw database rows without going through a `BigInt`.
 
 ### Credit-line endpoints
@@ -341,7 +391,7 @@ Decimal strings appear only where routes return raw database rows without going 
 | --- | --- | --- |
 | `GET /v1/tx/:hash` | `hash` in path | Read-only status of a built transaction (`{ txHash, kind, refId, status, ledger, error?, createdAt, settledAt }`) without touching the chain. Returns 404 for foreign or unknown transactions. |
 | `POST /v1/tx/:hash/settle` | `hash` in path | Settles an intent by checking the chain outcome and updating internal status. |
-| `POST /v1/tx/submit` | `signedXdr` in body | Submits a signed transaction envelope and waits for settlement. |
+| `POST /v1/tx/submit` | `signedXdr` in body | Submits a signed transaction envelope and waits for settlement. If the send fails it answers `502 { error: "submission failed", reason? }`: `reason` is the network's result code (`tx_bad_seq`, ...) or `try_again_later`, and is absent for any other failure. The underlying error is only logged, because it can name the RPC host. |
 
 ### Webhook event payloads
 
@@ -390,3 +440,76 @@ The API's fallback margin classification and pledge release gates use three conf
 
 These must satisfy `API_MARGIN_WARNING_BPS < API_MARGIN_CALL_BPS < API_MARGIN_LIQUIDATION_BPS <= 10000`. They should match the per-asset thresholds configured on the `CreditLine` and `PledgeVault` smart contracts via `configure_asset`.
 
+
+## Testing
+
+Run the unit test suite with:
+
+```bash
+pnpm --filter @ballast/service-api test
+```
+
+Tests live under `services/api/src/__tests__/` and use Vitest with Fastify's `app.inject()` so routes
+are exercised without binding a TCP port or running Postgres or Stellar RPC.
+
+### Dependency injection
+
+`buildServer({ config, db, contracts, chain })` accepts injectable fakes for:
+- `db` — Drizzle database handle (`createFakeDb` or a per-test stateful fake)
+- `contracts` — contract client bundle (cast as `ContractClients`)
+- `chain` — transaction submission / settlement gateway (`ChainGateway`)
+
+This keeps tests fast, deterministic, and offline.
+
+### `fake-db.ts` pattern and limits
+
+`services/api/src/__tests__/fake-db.ts` provides a minimal `createFakeDb` helper:
+- `select().from(table)` returns the array registered for `table`.
+- `.where()`, `.orderBy()`, and `.limit()` are **no-ops** — they always return the full registered array.
+- Because no real Postgres is running, **UUID format errors, foreign-key errors, unique constraints, and SQL type coercion are not exercised**.
+- Whenever a test depends on filtering, ordering, uniqueness, or row mutation across calls, write a small **stateful fake** (see `intents.test.ts` or `api-keys.test.ts`) instead of relying on `createFakeDb`.
+
+### New route test template
+
+```ts
+import { describe, expect, it } from "vitest";
+import { schema } from "@ballast/db";
+import type { ApiConfig } from "../config.js";
+import type { ContractClients } from "../contract-clients.js";
+import { buildServer } from "../server.js";
+import { signSessionToken } from "../session-token.js";
+import { createFakeDb } from "./fake-db.js";
+
+const config: ApiConfig = {
+  port: 0,
+  jwtSigningSecret: "test-signing-key",
+  sep10ServerSecret: "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+  sep10HomeDomain: "localhost",
+  sep10WebAuthDomain: "localhost",
+  networkPassphrase: "Test SDF Network ; September 2015",
+  webhookSecretKey: "ab".repeat(32),
+  apiKeySecretKey: "cd".repeat(32),
+  complianceEnforced: false,
+  consoleOrigin: "http://localhost:5173",
+};
+
+describe("GET /v1/example", () => {
+  it("returns 200 for an authenticated session", async () => {
+    const partyId = "33333333-3333-3333-3333-333333333333";
+    const stellarAccount = "GABCDEFTESTACCOUNT";
+    const db = createFakeDb(
+      new Map([[schema.partyAccount, [{ partyId, stellarAccount, role: "borrower" }]]]),
+    );
+    const app = buildServer({ config, db, contracts: {} as ContractClients });
+    const token = signSessionToken(stellarAccount, config.jwtSigningSecret);
+
+    const res = await app.inject({
+      method: "GET",
+      url: `/v1/positions?party=${partyId}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    expect(res.statusCode).toBe(200);
+  });
+});
+```

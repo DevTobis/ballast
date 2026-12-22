@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { and, eq, gte, lt, or } from "drizzle-orm";
 import { schema, type Database } from "@ballast/db";
 import { z } from "zod";
+import { bigintReplacer } from "../bigint-json.js";
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -71,7 +72,7 @@ export function toCsv(rows: Record<string, unknown>[], defaultColumns: string[] 
   const headers = Array.from(headerSet);
   const lines = [headers.join(",")];
   for (const row of rows) {
-    lines.push(headers.map((h) => JSON.stringify(row[h] ?? "")).join(","));
+    lines.push(headers.map((h) => JSON.stringify(row[h] ?? "", bigintReplacer)).join(","));
   }
   return lines.join("\n");
 }
