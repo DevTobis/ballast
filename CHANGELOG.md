@@ -6,6 +6,9 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- `PRD.md` section 9 lists every route `services/api` registers (41, up from 17), with how each is authenticated, where
+  behaviour differs from the original design, which webhook events are deliverable and which are reserved, and a
+  "Not yet" list. `services/api/src/__tests__/prd-routes.test.ts` fails when the list and the code disagree (#923).
 - `scripts/verify-deployment.sh [network]`: a read-only (simulation only, no funded account) check that a deployment's
   contracts, roles, asset config, price guard, exit-desk float and repo cure window match what the deploy scripts set
   (#751).
