@@ -83,4 +83,14 @@ describe("pollOnce", () => {
 
     expect(logger.info).not.toHaveBeenCalled();
   });
+
+  it("samples each line with the LTV and state just read", async () => {
+    const db = makeDb([{ id: "line-1", contractLineId: "1" }]);
+    const recompute = vi.fn().mockResolvedValue({ changed: false, fromState: "Warning", toState: "Warning", ltvBps: 7500 });
+    const sample = vi.fn().mockResolvedValue(true);
+
+    await pollOnce(db, {} as any, { info: vi.fn(), error: vi.fn() }, recompute, sample);
+
+    expect(sample).toHaveBeenCalledWith(db, "line-1", { ltvBps: 7500, state: "Warning" });
+  });
 });

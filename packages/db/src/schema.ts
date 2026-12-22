@@ -208,6 +208,25 @@ export const marginEvent = pgTable("margin_event", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * LTV trail between margin-state changes, written by services/margin-monitor when LTV moves far
+ * enough or the last sample is old. `margin_event` stays the record of state transitions; nothing
+ * acts on these rows.
+ */
+export const marginSample = pgTable(
+  "margin_sample",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    creditLineId: uuid("credit_line_id")
+      .notNull()
+      .references(() => creditLine.id),
+    ltvBps: integer("ltv_bps").notNull(),
+    state: text("state").notNull(),
+    sampledAt: timestamp("sampled_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("margin_sample_line_sampled_idx").on(t.creditLineId, t.sampledAt)],
+);
+
 export const liquidation = pgTable("liquidation", {
   id: uuid("id").primaryKey().defaultRandom(),
   creditLineId: uuid("credit_line_id")
