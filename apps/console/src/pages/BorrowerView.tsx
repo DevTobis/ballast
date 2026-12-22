@@ -94,8 +94,16 @@ export function BorrowerView() {
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.2fr]">
       <Panel title="My Credit Lines">
-        {error && <p className="mb-2 text-xs text-accent">{error}</p>}
-        {loading && <p className="text-xs text-fg-dim">LOADING...</p>}
+        {error && (
+          <p role="alert" className="mb-2 text-xs text-accent">
+            {error}
+          </p>
+        )}
+        {loading && (
+          <p role="status" className="text-xs text-fg-dim">
+            LOADING...
+          </p>
+        )}
         {!loading && myLines.length === 0 && (
           <p className="text-xs text-fg-dim">No credit lines found for this account.</p>
         )}
@@ -106,6 +114,7 @@ export function BorrowerView() {
             return (
               <div key={line.id} className="flex items-center justify-between gap-2">
                 <button
+                  aria-pressed={selectedId === line.id}
                   onClick={() => setSelectedId(line.id)}
                   className={`flex flex-1 items-center justify-between gap-3 py-2 text-left text-xs hover:text-fg ${
                     selectedId === line.id ? "text-fg" : "text-fg-dim"
@@ -239,14 +248,16 @@ export function BorrowerLineDetail({
           <input
             value={drawAmount}
             onChange={(e) => setDrawAmount(e.target.value)}
+            aria-label="Amount to draw"
             placeholder="amount (e.g. 500.00)"
-            className="flex-1 border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg"
+            className="flex-1 border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-fg"
           />
           <input
             value={drawTo}
             onChange={(e) => setDrawTo(e.target.value)}
+            aria-label="Destination account for the draw"
             placeholder="destination G..."
-            className="flex-1 border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg"
+            className="flex-1 border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-fg"
           />
           <Button
             disabled={busy || txOpen || !drawAmount || !drawTo}
@@ -268,8 +279,9 @@ export function BorrowerLineDetail({
           <input
             value={repayAmount}
             onChange={(e) => setRepayAmount(e.target.value)}
+            aria-label="Amount to repay"
             placeholder="amount (e.g. 500.00)"
-            className="flex-1 border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg"
+            className="flex-1 border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-fg"
           />
           <Button
             disabled={busy || txOpen || !repayAmount}
@@ -291,7 +303,8 @@ export function BorrowerLineDetail({
           <select
             value={pledgeAssetId}
             onChange={(e) => setChosenAssetId(e.target.value)}
-            className="border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg"
+            aria-label="Collateral asset to pledge"
+            className="border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-fg"
           >
             {assets.map((a) => (
               <option key={a.id} value={a.id}>
@@ -302,8 +315,9 @@ export function BorrowerLineDetail({
           <input
             value={pledgeUnits}
             onChange={(e) => setPledgeUnits(e.target.value)}
+            aria-label="Units of collateral to pledge"
             placeholder="units"
-            className="flex-1 border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg"
+            className="flex-1 border border-line bg-bg px-2 py-1.5 text-xs outline-none focus:border-fg focus-visible:outline-1 focus-visible:outline-solid focus-visible:outline-fg"
           />
           <Button
             disabled={busy || txOpen || !pledgeUnits || !pledgeAssetId}
@@ -350,7 +364,11 @@ export function BorrowerLineDetail({
         )}
       </Panel>
 
-      {actionError && <p className="text-xs text-accent">ERROR: {actionError}</p>}
+      {actionError && (
+        <p role="alert" className="text-xs text-accent">
+          ERROR: {actionError}
+        </p>
+      )}
       {txOpen && (
         <p className="text-xs text-fg-dim">Finish or dismiss the open transaction below before building another.</p>
       )}

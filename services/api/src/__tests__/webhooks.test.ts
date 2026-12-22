@@ -57,6 +57,20 @@ describe("secretBox", () => {
     expect(() => decryptSecret([iv, tag, flipped.toString("base64")].join("."), KEY)).toThrow();
   });
 
+  it("names the variable the caller passes when the key is malformed", () => {
+    const boxed = encryptSecret("whsec-123", KEY);
+    expect(() => encryptSecret("x", "not-hex", "API_KEY_SECRET_KEY")).toThrow(
+      "API_KEY_SECRET_KEY must be 32 bytes as 64 hex characters",
+    );
+    expect(() => decryptSecret(boxed, "ab".repeat(31), "WEBHOOK_SECRET_KEY")).toThrow(
+      "WEBHOOK_SECRET_KEY must be 32 bytes as 64 hex characters",
+    );
+  });
+
+  it("uses a generic message when no variable name is given", () => {
+    expect(() => encryptSecret("x", "not-hex")).toThrow("secret box key must be 32 bytes as 64 hex characters");
+  });
+
   it("validates 64-char hex keys and rejects invalid lengths, non-hex, and empty", () => {
     expect(isValidSecretKey("a".repeat(64))).toBe(true);
     expect(isValidSecretKey("ABCDEF0123456789".repeat(4))).toBe(true);
@@ -365,6 +379,16 @@ describe("deliverDue", () => {
     expect(headers["x-ballast-event"]).toBe("margin.state_changed");
     expect(verifyWebhook(secret, headers["x-ballast-signature"], init.body as string, Math.floor(now.getTime() / 1000))).toBe(true);
     expect(updates[0].set).toMatchObject({ status: "delivered", attempts: 1 });
+  });
+
+  it("records WEBHOOK_SECRET_KEY as the failure when the delivery key is malformed", async () => {
+    const { db, updates } = setup(delivery());
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+
+    await deliverDue(db, { now, secretKey: "not-hex", fetchImpl, resolve: PUBLIC_RESOLVE });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(updates[0].set).toMatchObject({ lastError: "WEBHOOK_SECRET_KEY must be 32 bytes as 64 hex characters" });
   });
 
   it("reschedules a failed delivery with backoff", async () => {

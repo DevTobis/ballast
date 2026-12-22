@@ -211,6 +211,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: already initialized` | `initialize` | Roles are already stored; it runs once per deployment. | No |
 | `repo-dvp: admin argument mismatch` | `set_usdc`, `set_cure_grace`, `set_maturity_grace`, `queue_unpause`, `cancel_unpause`, `configure_asset`, `queue_asset_config`, `cancel_asset_config`, `disable_asset`, `enable_asset` | The `admin` argument is not the stored admin. The stored admin is authenticated first, so the transaction must also be signed by it. | Yes: pass the stored admin |
 | `repo-dvp: risk argument mismatch` | `tighten_asset_config` | The `risk` argument is not the stored risk role. | Yes: pass the stored risk role |
+| `repo-dvp: keeper argument mismatch` | `call_margin`, `default_close` | The `keeper` argument is not the stored keeper. The stored keeper is authenticated first, so the transaction must also be signed by it. | Yes: pass the stored keeper |
 | `repo-dvp: usdc not configured` | `propose`, `accept_and_settle`, `cancel_proposal`, `unwind` | `set_usdc` was never called, so there is no cash token. | Admin |
 | `repo-dvp: cure window is shorter than the minimum` | `set_cure_grace` | `seconds` is below 60. | Yes |
 | `repo-dvp: maturity grace is shorter than the minimum` | `set_maturity_grace` | `seconds` is below 60. | Yes |
@@ -235,6 +236,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: units must be positive` | `propose` | `units` is zero or negative. | Yes |
 | `repo-dvp: cash_amount must be positive` | `propose` | `cash_amount` is zero or negative. | Yes |
 | `repo-dvp: maturity_at must be in the future` | `propose` | `maturity_at` is not after the ledger's clock. | Yes: pick a later date |
+| `repo-dvp: cash_lender and cash_borrower must differ` | `propose` | Both parties are the same address. | Yes: name a different borrower |
 | `repo-dvp: rate_bps exceeds the maximum rate` | `propose` | `rate_bps` is above 10,000 (100% a year). | Yes |
 | `repo-dvp: an intraday repo must mature within 24 hours` | `propose` | Kind `Intraday` with a term longer than 24 hours. | Yes: shorten the term or pick another kind |
 | `repo-dvp: an overnight repo must mature within 48 hours` | `propose` | Kind `Overnight` with a term longer than 48 hours. | Yes |

@@ -97,7 +97,7 @@ export async function verifyApiKeyRequest(
   if (typeof req.nonce !== "string" || !NONCE_FORMAT.test(req.nonce)) return { ok: false, reason: "bad_nonce" };
 
   const expected = Buffer.from(
-    signRequest(decryptSecret(key.secretCiphertext, secretKey), {
+    signRequest(decryptSecret(key.secretCiphertext, secretKey, "API_KEY_SECRET_KEY"), {
       timestamp: req.timestamp,
       nonce: req.nonce,
       method: req.method,

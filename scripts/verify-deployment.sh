@@ -128,7 +128,7 @@ call() {
     ERR=$(<"$ERR_FILE")
     if ((RC == 0)); then return 0; fi
     if ((attempt < 4)) && grep -qiE "$TRANSIENT" <<<"$ERR"; then
-      attempt+=1
+      ((attempt += 1))
       sleep 2
       continue
     fi
@@ -206,7 +206,7 @@ for pair in "registry:$REGISTRY_CID" "price-guard:$PRICE_GUARD_CID" "pledge-vaul
     stellar contract info interface --id "$id" --network "$NETWORK" >/dev/null 2>"$ERR_FILE" || RC=$?
     ERR=$(<"$ERR_FILE")
     if ((RC == 0)) || ((attempt >= 4)) || ! grep -qiE "$TRANSIENT" <<<"$ERR"; then break; fi
-    attempt+=1
+    ((attempt += 1))
     sleep 2
   done
   if ((RC == 0)); then

@@ -288,6 +288,7 @@ pub struct RepoMarginView {
     pub ltv_bps: u32,
     pub state: MarginState,
     pub price_ok: bool,
+    pub settled: bool,
 }
 
 /// A configuration change queued by `queue_asset_config`, applied by `execute_asset_config` once
@@ -482,6 +483,15 @@ fn write_asset_config(env: &Env, asset: &Address, config: &RepoAssetConfig) {
 fn require_admin_is(env: &Env, admin: &Address) {
     let stored_admin = access::require_admin(env);
     assert_eq!(&stored_admin, admin, "repo-dvp: admin argument mismatch");
+}
+
+/// Authenticates the stored keeper and checks it is the address the caller named, like
+/// `require_admin_is` does for the admin. Without the comparison the `keeper` argument carried no
+/// meaning: any address could be passed as long as it also signed, and a client could not rely on
+/// what a transaction said (#844).
+fn require_keeper_is(env: &Env, keeper: &Address) {
+    let stored_keeper = access::require_keeper(env);
+    assert_eq!(&stored_keeper, keeper, "repo-dvp: keeper argument mismatch");
 }
 
 /// Principal plus interest over the trade's fixed term, i.e. exactly what `unwind` moves.
@@ -1011,6 +1021,10 @@ impl RepoDvp {
     ) -> u64 {
         cash_lender.require_auth();
         ttl::extend_instance(&env);
+        pause::require_not_paused(&env, &PauseScope::Repos);
+        if cash_lender == cash_borrower {
+            panic!("repo-dvp: cash_lender and cash_borrower must differ");
+        }
         require_asset_enabled(&env, &asset);
         if units <= 0 {
             panic!("repo-dvp: units must be positive");
@@ -1301,8 +1315,7 @@ impl RepoDvp {
     ///
     /// Does not notify anyone off-chain — that is the `margin-monitor` service's job (PRD §6.5).
     pub fn call_margin(env: Env, keeper: Address, id: u64) {
-        access::require_keeper(&env);
-        keeper.require_auth();
+        require_keeper_is(&env, &keeper);
         ttl::extend_instance(&env);
 
         let mut trade = read_trade(&env, id);
@@ -1459,8 +1472,7 @@ impl RepoDvp {
     /// to the borrower. If the collateral is worth less than the exposure the lender takes all of
     /// it and bears the shortfall.
     pub fn default_close(env: Env, keeper: Address, id: u64) {
-        access::require_keeper(&env);
-        keeper.require_auth();
+        require_keeper_is(&env, &keeper);
         ttl::extend_instance(&env);
 
         let mut trade = read_trade(&env, id);
@@ -1598,10 +1610,35 @@ impl RepoDvp {
     }
 
     /// Pure read: where the trade's margin stands right now. Changes nothing.
+    /// Returns a zeroed `Healthy` view with `settled: false` for non-`Settled` trades,
+    /// and `price_ok: false` if the asset has no `AssetConfig` or no usable price.
     pub fn margin_view(env: Env, id: u64) -> RepoMarginView {
         ttl::extend_instance(&env);
         let trade = read_trade(&env, id);
-        let config = read_asset_config(&env, &trade.asset);
+        if trade.status != RepoStatus::Settled {
+            return RepoMarginView {
+                exposure: 0,
+                collateral_value: 0,
+                ltv_bps: 0,
+                state: MarginState::Healthy,
+                price_ok: false,
+                settled: false,
+            };
+        }
+        let Some(config): Option<RepoAssetConfig> = env
+            .storage()
+            .instance()
+            .get(&DataKey::AssetConfig(trade.asset.clone()))
+        else {
+            return RepoMarginView {
+                exposure: 0,
+                collateral_value: 0,
+                ltv_bps: 0,
+                state: MarginState::Healthy,
+                price_ok: false,
+                settled: true,
+            };
+        };
         match evaluate_margin(&env, &trade, &config) {
             Some((exposure, collateral_value, state, _)) => RepoMarginView {
                 exposure,
@@ -1609,6 +1646,7 @@ impl RepoDvp {
                 ltv_bps: risk::ltv_bps(exposure, collateral_value),
                 state,
                 price_ok: true,
+                settled: true,
             },
             None => RepoMarginView {
                 exposure: 0,
@@ -1616,6 +1654,7 @@ impl RepoDvp {
                 ltv_bps: 0,
                 state: MarginState::Healthy,
                 price_ok: false,
+                settled: true,
             },
         }
     }

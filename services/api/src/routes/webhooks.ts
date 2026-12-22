@@ -69,7 +69,7 @@ export function registerWebhookRoutes(app: FastifyInstance, db: Database, config
           partyId: request.partyId,
           url: parsed.data.url,
           events: [...new Set(parsed.data.events)],
-          secretCiphertext: encryptSecret(secret, config.webhookSecretKey),
+          secretCiphertext: encryptSecret(secret, config.webhookSecretKey, "WEBHOOK_SECRET_KEY"),
         })
         .returning();
 

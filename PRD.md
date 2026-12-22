@@ -712,34 +712,143 @@ fn default_close(e: Env, keeper: Address, id: u64);
 
 ## 9. API (v1)
 
+This section lists every route `services/api` registers, as of the code in `services/api/src/routes` and `services/api/src/server.ts`. A test, `services/api/src/__tests__/prd-routes.test.ts`, fails when a route is added, removed or renamed without this list changing. The request and response bodies of the transaction-building routes are described in the OpenAPI document the service serves at `GET /v1/openapi.json`; that document does not yet cover the read, auth, webhook or API-key routes.
+
+Routes marked **Added** are not in the original design. Routes marked **Differs** behave differently from the original design; the differences are listed below the route list.
+
+### Authentication
+
+| Who | How |
+|---|---|
+| A Stellar account | SEP-10. `POST /v1/auth/challenge` returns a challenge transaction; the wallet signs it; `POST /v1/auth/token` verifies it and returns a session JWT, sent as `Authorization: Bearer <token>`. Single-signer accounts only |
+| An institution | An API key with an HMAC signature: headers `x-api-key`, `x-timestamp`, `x-nonce` and `x-signature`. The signature covers the method, path, query and a hash of the body; the timestamp bounds replay and each nonce is single use |
+| Nobody | Routes marked *public* below need no credentials |
+
+Every other route needs one of the first two, and acts only for the calling party.
+
+### Routes
+
 ```
-Auth: SEP-10 JWT for Stellar accounts; API key + HMAC for institutions.
+Auth
+POST   /v1/auth/challenge                          public   SEP-10 challenge transaction for an account            Added
+POST   /v1/auth/token                              public   signed challenge → session JWT                         Added
+POST   /v1/auth/dev-login                          public   JWT for a linked account with no proof of key          Added
+                                                            ownership. Registered only when ENABLE_DEV_LOGIN=true;
+                                                            the service refuses to start with it in production
 
-GET    /v1/assets                         supported assets, haircuts, price status
-GET    /v1/assets/{id}/price              guarded price, sources, status, history
+API keys (session only: an API key cannot manage API keys)
+POST   /v1/api-keys                                         create a key; the secret is shown once                 Added
+GET    /v1/api-keys                                         list the caller's keys                                 Added
+DELETE /v1/api-keys/{keyId}                                 revoke a key                                           Added
 
-POST   /v1/credit-lines                   lender opens a line for a borrower
-GET    /v1/credit-lines/{id}              limit, drawn, LTV, state, next accrual
-POST   /v1/credit-lines/{id}/pledges      returns an unsigned XDR for the borrower to sign
-POST   /v1/credit-lines/{id}/draws        returns unsigned XDR; optional payout to an anchor with memo
-POST   /v1/credit-lines/{id}/repayments   returns unsigned XDR
-DELETE /v1/credit-lines/{id}/pledges/{p}  release; returns unsigned XDR if LTV permits
+Assets and prices
+GET    /v1/assets                                  public   supported assets, haircuts, price status
+GET    /v1/assets/{id}/price                       public   guarded price, sources, status, history
+                                                            (?limit= 1-500, default 50; ?from= ?to=)
+GET    /v1/public/markets                          public   every asset's on-chain guarded price next to the       Added
+                                                            latest raw reading from each source
 
-POST   /v1/exit/quotes                    { asset, units } → { price, spread_bps, usdc_out, expires_at }
-POST   /v1/exit/quotes/{id}/execute       returns unsigned XDR; or server-side payout hop to an anchor
+Parties and compliance
+GET    /v1/parties/by-account/{account}                     the onboarded party behind a G-address                 Added
+GET    /v1/compliance/status                                the caller's own compliance standing                   Added
 
-POST   /v1/repo/proposals                 terms → proposal id
-POST   /v1/repo/proposals/{id}/accept     returns unsigned XDR for atomic leg 1
-POST   /v1/repo/trades/{id}/unwind        returns unsigned XDR for leg 2
+Credit lines
+POST   /v1/credit-lines                                     lender opens a line for a borrower; unsigned XDR
+GET    /v1/credit-lines/{id}                                limit, drawn, rate, state; the contract's own view
+                                                            once the line is on-chain
+POST   /v1/credit-lines/{id}/fund                           lender funds the line; unsigned XDR                    Added
+POST   /v1/credit-lines/{id}/withdrawals                    lender withdraws undrawn funds or interest;            Added
+                                                            unsigned XDR
+POST   /v1/credit-lines/{id}/pledges                        borrower pledges collateral; unsigned XDR
+DELETE /v1/credit-lines/{id}/pledges/{pledgeId}             release; unsigned XDR if the line stays Healthy
+POST   /v1/credit-lines/{id}/draws                          borrower draws; unsigned XDR                           Differs
+POST   /v1/credit-lines/{id}/repayments                     borrower repays; unsigned XDR. `amount` is a cap:
+                                                            the contract applies min(amount, owed)
+POST   /v1/credit-lines/{id}/close-liquidation              lender closes a liquidated line; unsigned XDR          Added
 
-GET    /v1/positions?party=               everything a party has open
-GET    /v1/reports/daily?date=            positions, marks, margin events, P&L (CSV/JSON)
+Exit desk
+POST   /v1/exit/quotes                                      { asset, units } → price, spread, USDC out, expiry
+POST   /v1/exit/quotes/{id}/execute                         unsigned XDR; `minUsdcOut` may not be below 99% of     Differs
+                                                            the quote
 
-Webhooks (HMAC-signed, retried with backoff):
-  price.status_changed · margin.state_changed · margin.call_issued · margin.cured
-  liquidation.started · liquidation.completed · exit.filled · repo.leg1_settled
-  repo.unwind_due · repo.defaulted
+Repo
+POST   /v1/repo/proposals                                   terms → trade id and unsigned XDR
+POST   /v1/repo/proposals/{id}/accept                       unsigned XDR for atomic leg 1
+POST   /v1/repo/trades/{id}/unwind                          unsigned XDR for leg 2
+POST   /v1/repo/trades/{id}/top-ups                         cash borrower adds collateral to cure a margin call;   Added
+                                                            unsigned XDR
+
+Transactions
+POST   /v1/tx/submit                                        takes the signed envelope back, submits it, waits for  Added
+                                                            the result and applies it to the books
+GET    /v1/tx/{hash}                                        status of a transaction this API built for the caller  Added
+POST   /v1/tx/{hash}/settle                                 applies the result of a transaction the caller         Added
+                                                            submitted some other way, or whose submit timed out
+
+Positions and reports
+GET    /v1/positions?party=                                 the caller's credit lines, pledges, exit quotes and
+                                                            repo trades. `party` must be the caller
+GET    /v1/reports/daily                                    the caller's margin events, liquidations, draws and    Differs
+                                                            repayments, with price snapshots (?date= or ?from=
+                                                            &to=, at most 31 days; ?format=json|csv)
+
+Webhooks
+GET    /v1/webhooks/events                                  the event names that can be subscribed to              Added
+POST   /v1/webhooks/subscriptions                           register an https endpoint and its events; the         Added
+                                                            signing secret is shown once
+GET    /v1/webhooks/subscriptions                           list the caller's subscriptions                        Added
+PATCH  /v1/webhooks/subscriptions/{id}                      change a subscription                                  Added
+DELETE /v1/webhooks/subscriptions/{id}                      deactivate a subscription; its history is kept         Added
+GET    /v1/webhooks/subscriptions/{id}/deliveries           delivery attempts for a subscription                   Added
+POST   /v1/webhooks/deliveries/{id}/redeliver               put a dead-lettered delivery back in the queue         Added
+
+Service
+GET    /v1/openapi.json                            public   OpenAPI 3.1 document for the transaction-building      Added
+                                                            routes
+GET    /healthz                                    public   liveness                                               Added
+GET    /readyz                                     public   readiness                                              Added
 ```
+
+A route that returns unsigned XDR answers `201` with `{ xdr, txHash }` and, where one was created, the id of the new record. Nothing has happened on-chain at that point. The caller signs the envelope and either sends it back through `POST /v1/tx/submit` or submits it some other way and then calls `POST /v1/tx/{hash}/settle`.
+
+### Where the API differs from the original design
+
+- **`POST /v1/credit-lines/{id}/draws`** returns unsigned XDR only. The optional payout to an anchor with a memo is not part of this route.
+- **`POST /v1/exit/quotes/{id}/execute`** returns unsigned XDR only. There is no server-side payout hop to an anchor on this route. One quote can have only one pending execute at a time.
+- **`GET /v1/reports/daily`** covers margin events, liquidations, draws, repayments and price snapshots for the caller's own lines. It does not include positions, marks or P&L. It takes a single `date` or a `from`/`to` range of at most 31 days, and refuses a report of more than 10,000 rows.
+- **`GET /v1/positions`** returns only the caller's own book: `party` must be the caller's party id.
+- **Submission is a route of its own.** The original design returned unsigned XDR and left submission to the caller. The API now also takes the signed envelope back (`/v1/tx/submit`) so it can apply the result to its books, and only for transactions it built for that caller. It is not a general relay.
+- **The lender's side has routes.** `fund`, `withdrawals` and `close-liquidation` exist because the contract has those lender-authorized functions and there was no other way to reach them through the API.
+
+### Webhooks
+
+Deliveries are HMAC-signed and retried with backoff. A delivery that exhausts its retries is dead-lettered and can be queued again with `POST /v1/webhooks/deliveries/{id}/redeliver`.
+
+| Event | Status |
+|---|---|
+| `price.status_changed` | Deliverable |
+| `margin.state_changed` | Deliverable |
+| `margin.call_issued` | Deliverable |
+| `margin.cured` | Deliverable |
+| `liquidation.started` | Deliverable |
+| `liquidation.completed` | Deliverable |
+| `exit.filled` | Deliverable |
+| `repo.leg1_settled` | Deliverable |
+| `repo.unwind_due` | Reserved: nothing emits it yet, so it cannot be subscribed to |
+| `repo.defaulted` | Reserved: nothing emits it yet, so it cannot be subscribed to |
+
+`GET /v1/webhooks/events` returns the deliverable names. The list in code is `DELIVERABLE_WEBHOOK_EVENTS` in `packages/domain-types/src/webhook.ts`.
+
+### Not yet
+
+Planned in the original design and not served today:
+
+- A payout to an anchor, with a memo, as part of a draw.
+- A server-side payout hop to an anchor as part of an exit.
+- Positions, marks and P&L in the daily report.
+- The `repo.unwind_due` and `repo.defaulted` webhook events.
+- Multi-signature accounts at login: SEP-10 verification is single-signer.
+- An OpenAPI description of the read, auth, webhook and API-key routes.
 
 Ballast never holds customer signing keys. Every state change the customer initiates returns
 unsigned XDR for them to sign. The only exceptions are the keeper and the payout hop, which are

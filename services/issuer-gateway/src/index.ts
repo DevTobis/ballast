@@ -58,6 +58,9 @@ export interface IssuerGatewayLogger {
 
 const defaultLogger = createLogger("issuer-gateway");
 
+/** What a caller is told when it sends no body, or one that is not a JSON object. */
+export const MISSING_BODY_ERROR = "request body must be a JSON object";
+
 async function audit(
   db: Database,
   action: string,
@@ -85,6 +88,19 @@ export function buildServer(
 ): FastifyInstance {
   const app = Fastify({ logger: false });
   requireInternalToken(app, internalToken);
+
+  // Every route here reads fields off a JSON object. A request with no body, or with a body
+  // that is `null`, an array or a bare string or number, is the caller's mistake: answer 400
+  // before a handler destructures it and turns it into a 500 that looks like our fault. This
+  // runs after the token check (an `onRequest` hook), so a caller without the token still gets
+  // 401 and learns nothing about what a route expects. It does not check the fields themselves.
+  app.addHook("preHandler", async (req, reply) => {
+    if (req.method !== "POST") return;
+    const body: unknown = req.body;
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      return reply.status(400).send({ error: MISSING_BODY_ERROR });
+    }
+  });
 
   /**
    * Runs a call that creates a lasting obligation at the issuer (lien-freeze, redeem). Without an
