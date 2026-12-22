@@ -147,6 +147,29 @@ When a party is held or screening cannot proceed, the API returns:
 | `403` | `compliance hold: sanctions screening needs review` | The party's legal name or Stellar account matched an entry on the OFAC SDN list and has not been cleared. | Contact platform operator. Operators review matches and clear false positives via `pnpm --filter @ballast/db compliance clear <partyId> <reviewer> "<reason>"`. |
 | `503` | `sanctions list unavailable: <detail>` | The OFAC SDN list could not be loaded and there is no last good copy recent enough to keep screening against. Fails closed. | Wait for SDN list sync or check upstream network connectivity. |
 
+### Checking a party's own status
+
+`GET /v1/compliance/status` tells the caller (session or API key) where it stands, so the console can
+show a banner and support does not need the database. It only reads: it never screens and never writes.
+
+```json
+{
+  "kybStatus": "approved",
+  "sanctions": { "result": "clear", "checkedAt": "2026-10-08T12:00:00.000Z" },
+  "enforced": true,
+  "allowed": true,
+  "screeningDue": false
+}
+```
+
+- `sanctions.result` is `clear`, `match` or `none` (never screened). Match details, entity IDs and list
+  names are never returned.
+- `enforced` is `false` when `COMPLIANCE_ENFORCED=false`. The gate is off then, so `allowed` is always `true`.
+- `allowed` is whether the gate lets the party through on what is recorded now.
+- `screeningDue` is `true` when the next gated call screens the party first: KYB is approved, there is no
+  match, and there is no `clear` younger than the 24-hour TTL. That screening can still place a hold, or
+  answer `503` if the list cannot be loaded.
+
 ### Screening cache TTL and false-positive resolution
 
 - **24-hour TTL (`SCREENING_TTL_MS`)**: Clear screening results are cached and reused for 24 hours (`24 * 3600 * 1000` ms). After 24 hours, the next gated request triggers a fresh screen against the latest OFAC SDN list.
