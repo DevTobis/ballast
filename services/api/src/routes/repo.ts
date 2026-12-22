@@ -97,7 +97,7 @@ export function registerRepoRoutes(app: FastifyInstance, db: Database, contracts
     const callerAccount = await requireStellarAccount(db, request.partyId);
     const contractTradeId = body.contractTradeId ?? (trade.contractTradeId ? BigInt(trade.contractTradeId) : null);
     if (contractTradeId === null) {
-      return reply.code(409).send({ error: "repo proposal has not settled on-chain yet" });
+      return reply.code(409).send({ error: "repo trade has no on-chain id recorded yet" });
     }
     const xdr = await contracts.repoDvp.unwind(callerAccount, contractTradeId);
     const txHash = await recordIntent(db, chain, {
@@ -120,7 +120,7 @@ export function registerRepoRoutes(app: FastifyInstance, db: Database, contracts
       return reply.code(403).send({ error: "only the cash borrower can add collateral to a repo" });
     }
     if (trade.status !== "settled") return reply.code(409).send({ error: `trade is ${trade.status}, not settled` });
-    if (!trade.contractTradeId) return reply.code(409).send({ error: "repo has not settled on-chain yet" });
+    if (!trade.contractTradeId) return reply.code(409).send({ error: "repo trade has no on-chain id recorded yet" });
 
     const cashBorrowerAccount = await requireStellarAccount(db, trade.cashBorrowerId);
     const xdr = await contracts.repoDvp.topUp(cashBorrowerAccount, BigInt(trade.contractTradeId), body.units);

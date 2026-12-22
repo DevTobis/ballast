@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { schema, type Database } from "@ballast/db";
 import type { ApiConfig } from "./config.js";
 import { verifySessionToken } from "./session-token.js";
-import { RateWindow, verifyApiKeyRequest } from "./apiKeys.js";
+import { EXPIRY_WARNING_MS, RateWindow, verifyApiKeyRequest, type ApiKeyScope } from "./apiKeys.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -13,6 +13,8 @@ declare module "fastify" {
     rawBody?: Buffer;
     /** How the caller authenticated; key-management routes accept only a session. */
     authMethod?: "session" | "api_key";
+    /** Capability scope when authenticated via API key (`read` or `trade`). */
+    apiKeyScope?: ApiKeyScope;
   }
   // `@fastify/rate-limit` augments `FastifyContextConfig` with its own `rateLimit` field, which
   // turns it from an effectively-open type into a closed one — route configs using this app's
@@ -80,18 +82,29 @@ export function buildAuthHook(config: ApiConfig, db: Database) {
       if (!perKey.hit(result.keyId)) {
         return reply.code(429).send({ error: "api key rate limit exceeded" });
       }
+      if (result.scope === "read" && request.method.toUpperCase() !== "GET" && request.method.toUpperCase() !== "HEAD") {
+        return reply.code(403).send({ error: "read-only API key cannot access mutating endpoints" });
+      }
+      if (result.expiresAt && result.expiresAt.getTime() - Date.now() < EXPIRY_WARNING_MS) {
+        reply.header("x-api-key-expires-at", result.expiresAt.toISOString());
+      }
       request.partyId = result.partyId;
       request.stellarAccount = result.stellarAccount;
       request.authMethod = "api_key";
+      request.apiKeyScope = result.scope;
       return;
     }
 
     if (authHeader?.startsWith("Bearer ")) {
+      if (failureCount(request.ip) > FAILURES_PER_MINUTE) {
+        return reply.code(429).send({ error: "too many failed authentication attempts" });
+      }
       const token = authHeader.slice("Bearer ".length);
       let stellarAccount: string;
       try {
         stellarAccount = verifySessionToken(token, config.jwtSigningSecret);
       } catch {
+        failures.hit(request.ip);
         return reply.code(401).send({ error: "invalid or expired token" });
       }
       const [account] = await db
@@ -100,6 +113,7 @@ export function buildAuthHook(config: ApiConfig, db: Database) {
         .where(eq(schema.partyAccount.stellarAccount, stellarAccount))
         .limit(1);
       if (!account) {
+        failures.hit(request.ip);
         return reply.code(401).send({ error: "stellar account not linked to a known party" });
       }
       request.partyId = account.partyId;

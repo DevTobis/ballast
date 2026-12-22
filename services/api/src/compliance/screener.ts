@@ -29,6 +29,8 @@ export interface OfacScreenerOptions {
   /** Stop screening (fail closed) when the copy is older than this and cannot be refreshed. */
   maxAgeMs?: number;
   now?: () => number;
+  /** Told what a load produced, including how many listed names were left out of the screen. */
+  log?: (message: string, fields: Record<string, unknown>) => void;
 }
 
 export class OfacScreener implements SanctionsScreener {
@@ -41,6 +43,7 @@ export class OfacScreener implements SanctionsScreener {
   private readonly refreshMs: number;
   private readonly maxAgeMs: number;
   private readonly now: () => number;
+  private readonly log: (message: string, fields: Record<string, unknown>) => void;
 
   constructor(options: OfacScreenerOptions = {}) {
     this.sdnUrl = options.sdnUrl ?? OFAC_SDN_URL;
@@ -49,6 +52,7 @@ export class OfacScreener implements SanctionsScreener {
     this.refreshMs = options.refreshMs ?? 12 * 3600 * 1000;
     this.maxAgeMs = options.maxAgeMs ?? 7 * 24 * 3600 * 1000;
     this.now = options.now ?? Date.now;
+    this.log = options.log ?? (() => {});
   }
 
   private async download(url: string): Promise<string> {
@@ -64,6 +68,15 @@ export class OfacScreener implements SanctionsScreener {
     if (list.entries < 1000) throw new Error(`SDN list looks truncated (${list.entries} rows)`);
     this.list = list;
     this.loadedAt = this.now();
+    const skippedByReason = { "no-name": 0, "too-short": 0, generic: 0 };
+    for (const name of list.skipped) skippedByReason[name.reason] += 1;
+    this.log("sanctions list loaded", {
+      entries: list.entries,
+      screenedKeys: list.screenedKeys,
+      skippedNames: list.skipped.length,
+      skippedByReason,
+      entriesWithoutScreenedName: list.entriesWithoutScreenedName.length,
+    });
   }
 
   private async ensureFresh(): Promise<void> {

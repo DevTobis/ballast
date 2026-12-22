@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "stellar-secret-seed"
+description = "Stellar secret seed"
+regex = '''\bS[A-Z2-7]{55}\b'''
+
+[[rules.allowlists]]
+description = "Recorded test fixtures"
+paths = ['''(^|/)__fixtures__/''']

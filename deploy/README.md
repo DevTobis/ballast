@@ -37,6 +37,49 @@ Add `--profile lending` for the keeper, margin monitor and ledger once the lendi
    before Caddy starts, or certificate issuance fails.
 5. **Seed the asset table** once the stack is up (see the next section); without it nothing is published.
 
+### Client addresses and CORS
+
+The API enforces per-IP rate limits and failed-authentication lockouts (e.g. 30 failed auth attempts per
+minute per client address). Because Caddy terminates TLS and proxies requests to `api:3000`, every request
+would otherwise appear to originate from the Caddy container's IP, causing all users to share a single rate
+limit and lockout bucket.
+
+`TRUST_PROXY` controls how Fastify derives `request.ip` from `X-Forwarded-For`:
+
+- **`false` (default when unset):** Ignores `X-Forwarded-For` and uses the direct TCP peer address. Safe
+  only when no reverse proxy sits in front of the API.
+- **Hop count (e.g. `1`, recommended behind Caddy):** Trusts the right-most *N* proxy hops. Behind a single
+  Caddy instance that appends the real client IP, `TRUST_PROXY=1` ensures Fastify reads the address Caddy
+  appended rather than an attacker-supplied left-most header value.
+- **CIDR list / IP string (e.g. `172.16.0.0/12` or `127.0.0.1`):** Trusts `X-Forwarded-For` only when the
+  immediate peer falls within the given address or CIDR range.
+- **`true`:** Trusts the left-most entry in `X-Forwarded-For` unconditionally. Only use this if an upstream
+  proxy strips and overwrites any client-supplied `X-Forwarded-For` header; otherwise a client can spoof its
+  address to bypass rate limits.
+
+**Network isolation:** Port `3000` on the `api` container must **not** be published or reachable from outside
+the Docker network except through Caddy. If clients can connect to port `3000` directly while `TRUST_PROXY`
+is enabled, they can forge `X-Forwarded-For` freely.
+
+**How to verify `TRUST_PROXY`:**
+
+1. Confirm port `3000` is unreachable from outside the host (connections should time out or be refused).
+2. Send repeated unauthenticated or invalid-key requests through Caddy with a spoofed header:
+   ```bash
+   curl -i -H "X-Forwarded-For: 1.2.3.4" -H "x-api-key: invalid" "https://$API_DOMAIN/v1/positions"
+   ```
+3. With `TRUST_PROXY=1` (or a CIDR matching Caddy), the API logs and rate-limits your **real** client IP
+   (the hop Caddy appended), so changing the spoofed `X-Forwarded-For` value does **not** reset the `429`
+   lockout. If changing the header bypasses the `429`, `TRUST_PROXY` is too permissive (e.g. `true` with
+   header appending).
+
+**CORS (`CONSOLE_ORIGIN`):**
+
+`CONSOLE_ORIGIN` is passed directly to `@fastify/cors`'s `origin` option and is required in production
+(`*` is never allowed). It must be a **single exact origin** consisting of scheme, host, and optional port,
+with **no trailing slash** and no path (for example `https://console.example.com`, not
+`https://console.example.com/`).
+
 ## Seed the asset table
 
 The price-guard publishes the rows of the `asset` table whose `status` is `active`, and nothing but
@@ -66,6 +109,15 @@ You should see one `active` row per entry in `scripts/shadow-assets.json` (three
 The service image builds (`docker build --target service .`) and starts: with the production secrets
 missing it exits at once with the list of what is missing, rather than booting insecurely. The full
 compose stack, TLS issuance and the console image have not been run end to end.
+
+What CI does check, on every pull request, is that the configuration is well formed:
+`scripts/check-deploy-config.sh` runs `docker compose config` on `docker-compose.yml` and on this
+directory's compose file, asserts which services each produces (with and without `--profile lending`
+and `--profile seed`), checks that every `${VARIABLE}` the compose file reads is in `.env.prod.example`,
+and runs `caddy validate` on the `Caddyfile`. It uses dummy values and a throwaway copy of this
+directory, so it needs no secrets and never reads your `.env.prod`. If you add or rename a service or a
+variable, update the expected lists at the top of that script. Passing it says the files are valid, not
+that the stack works.
 
 ## What is and is not covered
 

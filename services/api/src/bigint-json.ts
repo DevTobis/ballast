@@ -1,13 +1,17 @@
 /**
- * `JSON.stringify` has no native bigint support, and Ballast's on-chain amounts (i128 stroops)
- * are represented as `bigint` in TypeScript to avoid precision loss. Rather than hand-convert at
- * every response site, every bigint serializes to its decimal string (e.g. `10000000n` ->
- * `"10000000"`) — safe here because these values are always whole stroop counts, never floats.
- * Import this once, before any route handler runs.
+ * `JSON.stringify` has no native bigint support, and Ballast's on-chain amounts (i128 stroops) are
+ * represented as `bigint` in TypeScript to avoid precision loss. Every bigint is written as its
+ * decimal string (`10000000n` -> `"10000000"`), which is safe because these values are always whole
+ * stroop counts, never floats.
+ *
+ * `buildServer` uses `serializeReply` for every response, so a route can return a bigint in
+ * production and under `app.inject` alike, and nothing else in the process is affected. Code that
+ * calls `JSON.stringify` itself on values that may hold a bigint passes `bigintReplacer`.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-(BigInt.prototype as any).toJSON = function () {
-  return this.toString();
-};
+export function bigintReplacer(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? value.toString() : value;
+}
 
-export {};
+export function serializeReply(payload: unknown): string {
+  return JSON.stringify(payload, bigintReplacer);
+}
