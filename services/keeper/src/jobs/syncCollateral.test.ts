@@ -61,6 +61,23 @@ describe("runSyncCollateralJob", () => {
     expect(result).toEqual({ processed: 1, skipped: 0, errors: [] });
   });
 
+  it("repairs collateral drift for a line with contract ID 0", async () => {
+    const creditLineClient = {
+      line: vi.fn().mockResolvedValue({ pledgedUnits: 5n, asset: ASSET }),
+      syncCollateral: vi.fn().mockResolvedValue("unsigned-xdr"),
+    };
+    const v = vault(10n);
+
+    const result = await runSyncCollateralJob(
+      makeDb([line({ contractLineId: "0" })]), creditLineClient as any, v as any, signer as any,
+    );
+
+    expect(creditLineClient.line).toHaveBeenCalledWith(0n);
+    expect(v.positionUnits).toHaveBeenCalledWith(0n, ASSET);
+    expect(creditLineClient.syncCollateral).toHaveBeenCalledWith("GKEEPER", 0n, 10n);
+    expect(result).toEqual({ processed: 1, skipped: 0, errors: [] });
+  });
+
   it("also corrects the other way, when the credit line counts more than the vault holds", async () => {
     const creditLineClient = {
       line: vi.fn().mockResolvedValue({ pledgedUnits: 10_000_000_000n, asset: ASSET }),

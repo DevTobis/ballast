@@ -226,6 +226,21 @@ describe("runCureExpiryJob", () => {
     });
   });
 
+  it("liquidates a line with contract ID 0 past its cure window", async () => {
+    const { db } = makeDb(
+      fixtures([{ toState: "Liquidation", createdAt: longAgo() }], { ...LINE, contractLineId: "0" }),
+    );
+    const c = clients(
+      { state: "Liquidation", priceStatus: "Ok" },
+      { status: "Open", breachLedger: 100, asset: "CASSET", pledgedUnits: 1_500_000_000n },
+    );
+
+    expect(await run(db, c)).toEqual({ processed: 1, skipped: 0, errors: [] });
+    expect(c.creditLine.ltv).toHaveBeenCalledWith(0n);
+    expect(c.creditLine.line).toHaveBeenCalledWith(0n);
+    expect(c.creditLine.liquidate).toHaveBeenCalledWith("GKEEPER", 0n, "transfer");
+  });
+
   it("waits for sync-collateral when the credit line's figure differs from what the vault holds", async () => {
     const { db, inserted } = makeDb(fixtures([{ toState: "Liquidation", createdAt: longAgo() }]));
     // The vault holds 150 units but the credit line still counts 100.
