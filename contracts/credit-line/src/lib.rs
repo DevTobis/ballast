@@ -2228,7 +2228,7 @@ mod test {
         h.credit_line
             .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
 
-        // $500 draw against $950 collateral -> 5263 bps, Healthy (<7000).
+        // $500 draw against $950 collateral -> 5264 bps, Healthy (<7000).
         let to = Address::generate(&h.env);
         h.credit_line
             .draw(&h.borrower, &id, &(500 * PRICE_SCALE), &to);
@@ -2326,8 +2326,8 @@ mod test {
             .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
 
         let to = Address::generate(&h.env);
-        // 699.9999999 is 1 stroop below 700 * PRICE_SCALE
-        let amount = 700 * PRICE_SCALE - 1;
+        // $699.90 is 6,999 bps of $1,000. One stroop under $700 would now round up to 7,000 (Warning).
+        let amount = 6999 * PRICE_SCALE / 10;
         h.credit_line.draw(&h.borrower, &id, &amount, &to);
         assert_eq!(h.token.balance(&to), amount);
         assert_eq!(h.credit_line.line(&id).drawn, amount);
@@ -4860,7 +4860,7 @@ mod test {
 
         let to1 = Address::generate(&h.env);
         let amount1 = 300 * PRICE_SCALE;
-        // First draw: $300 debt against $950 collateral -> 3157 bps (<7000 Healthy).
+        // First draw: $300 debt against $950 collateral -> 3158 bps (<7000 Healthy).
         h.credit_line.draw(&h.borrower, &id, &amount1, &to1);
 
         let expected_topic0 = ScVal::Symbol(ScSymbol("drawn".try_into().unwrap()));
@@ -4881,7 +4881,7 @@ mod test {
             "exactly 1 drawn event after first draw"
         );
 
-        let val1: soroban_sdk::Val = (amount1, to1.clone(), amount1, 3157u32).into_val(&h.env);
+        let val1: soroban_sdk::Val = (amount1, to1.clone(), amount1, 3158u32).into_val(&h.env);
         let expected_data1 = ScVal::try_from_val(&h.env, &val1).unwrap();
         match &drawn_events[0].body {
             ContractEventBody::V0(v0) => {
@@ -4903,14 +4903,14 @@ mod test {
                 let data_val = soroban_sdk::Val::try_from_val(&h.env, &v0.data).unwrap();
                 let decoded: (i128, Address, i128, u32) =
                     TryFromVal::try_from_val(&h.env, &data_val).unwrap();
-                assert_eq!(decoded, (amount1, to1.clone(), amount1, 3157u32));
+                assert_eq!(decoded, (amount1, to1.clone(), amount1, 3158u32));
             }
         }
 
         // Second cumulative draw to a distinct recipient address.
         let to2 = Address::generate(&h.env);
         let amount2 = 200 * PRICE_SCALE;
-        // Cumulative debt is $500 against $950 collateral -> 5263 bps (<7000 Healthy).
+        // Cumulative debt is $500 against $950 collateral -> 5264 bps (<7000 Healthy).
         h.credit_line.draw(&h.borrower, &id, &amount2, &to2);
 
         let all_events2 = h.env.events().all();
@@ -4929,7 +4929,7 @@ mod test {
         );
 
         let val2: soroban_sdk::Val =
-            (amount2, to2.clone(), amount1 + amount2, 5263u32).into_val(&h.env);
+            (amount2, to2.clone(), amount1 + amount2, 5264u32).into_val(&h.env);
         let expected_data2 = ScVal::try_from_val(&h.env, &val2).unwrap();
         match &drawn_events2[0].body {
             ContractEventBody::V0(v0) => {
@@ -4950,7 +4950,7 @@ mod test {
                 let data_val = soroban_sdk::Val::try_from_val(&h.env, &v0.data).unwrap();
                 let decoded: (i128, Address, i128, u32) =
                     TryFromVal::try_from_val(&h.env, &data_val).unwrap();
-                assert_eq!(decoded, (amount2, to2.clone(), amount1 + amount2, 5263u32));
+                assert_eq!(decoded, (amount2, to2.clone(), amount1 + amount2, 5264u32));
             }
         }
     }

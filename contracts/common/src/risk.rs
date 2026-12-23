@@ -33,8 +33,9 @@ pub fn collateral_value(units: i128, guarded_price: i128, haircut_bps: u32) -> i
         / BPS_DENOMINATOR
 }
 
-/// `ltv_bps = debt / collateral_value`, in basis points. A zero or negative collateral value
-/// against outstanding debt is always maximally unhealthy, never a divide-by-zero.
+/// `ltv_bps = debt / collateral_value`, in basis points, rounded up (ceiling) so a risk ratio
+/// never reads healthier than its exact value. A zero or negative collateral value against
+/// outstanding debt is always maximally unhealthy, never a divide-by-zero.
 pub fn ltv_bps(debt: i128, collateral_value: i128) -> u32 {
     if debt <= 0 {
         return 0;
@@ -42,10 +43,10 @@ pub fn ltv_bps(debt: i128, collateral_value: i128) -> u32 {
     if collateral_value <= 0 {
         return u32::MAX;
     }
-    let bps = debt
+    let num = debt
         .checked_mul(BPS_DENOMINATOR)
-        .expect("ltv_bps: overflow")
-        / collateral_value;
+        .expect("ltv_bps: overflow");
+    let bps = num / collateral_value + if num % collateral_value != 0 { 1 } else { 0 };
     bps.clamp(0, u32::MAX as i128) as u32
 }
 
@@ -76,9 +77,14 @@ mod test {
 
     #[test]
     fn ltv_bps_computes_ratio() {
-        // $500 debt against $950 collateral -> 5263 bps (~52.6%)
+        // $500 debt against $950 collateral -> exact 5263.157... bps, rounded up to 5264 bps
         let ltv = ltv_bps(500 * PRICE_SCALE, 950 * PRICE_SCALE);
-        assert_eq!(ltv, 5263);
+        assert_eq!(ltv, 5264);
+    }
+
+    #[test]
+    fn ltv_bps_exact_division_does_not_round_up() {
+        assert_eq!(ltv_bps(500 * PRICE_SCALE, 1_000 * PRICE_SCALE), 5000);
     }
 
     #[test]

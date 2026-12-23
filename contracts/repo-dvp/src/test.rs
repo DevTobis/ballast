@@ -1084,7 +1084,7 @@ fn exact_margin_call_amount_computed_on_margin_call() {
     let data_val: soroban_sdk::Val = (
         175_000_000i128,
         900_000_000i128,
-        9_473u32,
+        9_474u32,
         10_000_000i128,
         cure_deadline,
     )
@@ -1115,7 +1115,7 @@ fn exact_margin_call_amount_computed_on_margin_call() {
     let data_val2: soroban_sdk::Val = (
         365_000_000i128,
         900_000_000i128,
-        11_842u32,
+        11_843u32,
         8_000_000i128,
         cure_deadline,
     )
@@ -3619,7 +3619,7 @@ mod storage_lifetime {
         );
     }
 
-    /// 752_000_000 units remaining value at 714_400_000: 6_998 bps, one step under warning.
+    /// 752_000_000 units remaining value at 714_400_000: 6_999 bps, one step under warning.
     #[test]
     fn release_excess_allowed_just_under_warning() {
         let h = setup();
@@ -3628,7 +3628,7 @@ mod storage_lifetime {
         let repo = RepoDvpClient::new(&h.env, &h.repo);
         repo.release_excess(&h.cash_borrower, &id, &(UNITS - 752_000_000));
         assert_eq!(repo.trade(&id).units, 752_000_000);
-        assert_eq!(repo.margin_view(&id).ltv_bps, 6_998);
+        assert_eq!(repo.margin_view(&id).ltv_bps, 6_999);
     }
 
     /// Releasing collateral adds risk, so it stops with new repo activity when `Repos` is paused.
@@ -3770,13 +3770,13 @@ mod indexer_events {
         let trade = repo.trade(&id);
         assert!(!trade.pending_margin_call);
 
-        // exposure $90, collateral 100 units * $2.00 * 95% = $190, so LTV is 4736 bps.
+        // exposure $90, collateral 100 units * $2.00 * 95% = $190, so LTV is 4737 bps.
         assert_event(
             &h,
             &events,
             symbol_short!("cured"),
             id,
-            (90 * PRICE_SCALE, 4_736u32, 2 * PRICE_SCALE),
+            (90 * PRICE_SCALE, 4_737u32, 2 * PRICE_SCALE),
         );
     }
 
