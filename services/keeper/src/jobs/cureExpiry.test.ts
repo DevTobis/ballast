@@ -148,6 +148,26 @@ describe("runCureExpiryJob", () => {
     expect(c.creditLine.ltv).not.toHaveBeenCalled();
   });
 
+  it("skips a line with no contractLineId without reading the chain", async () => {
+    const { db } = makeDb(
+      fixtures([{ toState: "Liquidation", createdAt: longAgo() }], { ...LINE, contractLineId: null }),
+    );
+    const c = clients({}, {});
+
+    expect(await run(db, c)).toEqual({ processed: 0, skipped: 1, errors: [] });
+    expect(c.creditLine.ltv).not.toHaveBeenCalled();
+    expect(c.creditLine.line).not.toHaveBeenCalled();
+  });
+
+  it("skips a line with no margin events without reading the chain", async () => {
+    const { db } = makeDb(fixtures([]));
+    const c = clients({}, {});
+
+    expect(await run(db, c)).toEqual({ processed: 0, skipped: 1, errors: [] });
+    expect(c.creditLine.ltv).not.toHaveBeenCalled();
+    expect(c.creditLine.line).not.toHaveBeenCalled();
+  });
+
   it("leaves a line alone when the contract says it has recovered since the recorded event", async () => {
     const { db } = makeDb(fixtures([{ toState: "Liquidation", createdAt: longAgo() }]));
     const c = clients({ state: "Healthy", priceStatus: "Ok" }, { status: "Open", breachLedger: null });
