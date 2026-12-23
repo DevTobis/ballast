@@ -55,6 +55,23 @@ Upper-bound estimates per hour when `D << P`:
 
 **Public RPC rate limits:** Public Soroban RPC endpoints apply strict per-IP/per-second rate limits. At `100` open lines and the default `15 s` interval (`24,000` simulations/hr, ~`6.7` req/s if passes are fast), a public RPC can throttle or fail simulations, delaying breach detection and extending effective cure windows. When running against a rate-limited RPC, raise `MARGIN_MONITOR_POLL_MS` (keeping it well under `cureWindowS`) or configure `STELLAR_RPC_URL` to use a dedicated RPC node. Because the pause begins after each pass ends, slow RPC responses naturally reduce effective pass frequency as `D` grows.
 
+## LTV samples
+
+`margin_event` only records state changes, so a line sitting in `Warning` leaves no trail. Each pass also
+writes a `margin_sample` row (`credit_line_id`, `ltv_bps`, `state`, `sampled_at`) for a line when:
+
+- it has no sample yet,
+- LTV moved by at least `MARGIN_SAMPLE_BPS` (default `100`) since the last sample, or
+- the last sample is at least `MARGIN_SAMPLE_MINUTES` old (default `60`).
+
+Both must be positive integers; anything else falls back to the default. Sampling adds one query per
+line per pass to the query counts above, plus one insert when a row is written.
+
+**Retention:** rows are never deleted by the service. At the defaults a quiet line adds 24 rows a day.
+Delete old rows on your own schedule, for example
+`DELETE FROM margin_sample WHERE sampled_at < now() - interval '90 days';`. Nothing reads these rows to
+make decisions, so removing them is safe.
+
 ## Alerts and Webhook Delivery
 
 When a credit line transitions into `MarginCall` or `Liquidation`, the monitor fires a `margin_call` alert via `@ballast/observability`. Alerts are logged to stdout and posted as JSON to `ALERT_WEBHOOK_URL` (if configured).
@@ -121,6 +138,7 @@ The repo-root `.env` is loaded automatically.
 - `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_HORIZON_URL`, `STELLAR_NETWORK_PASSPHRASE`: network.
 - `STELLAR_SIMULATION_SOURCE`: funded account the `ltv` simulation runs as. Required; it never signs.
 - `CREDIT_LINE_CONTRACT_ID`: required; startup fails without it.
+- `MARGIN_SAMPLE_BPS`, `MARGIN_SAMPLE_MINUTES`: see [LTV samples](#ltv-samples).
 - `MARGIN_MONITOR_POLL_MS`: pause between polls, default `15000`. The next poll starts after the previous
   one finishes plus this pause.
 - `ALERT_WEBHOOK_URL`, `ALERT_COOLDOWN_S`: optional delivery of the `margin_call` alert; it is always logged.
