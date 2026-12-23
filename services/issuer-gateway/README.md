@@ -86,7 +86,35 @@ pnpm --filter @ballast/service-issuer-gateway build && pnpm --filter @ballast/se
 | `ISSUER_GATEWAY_PORT` (3001), `ISSUER_GATEWAY_HOST` (127.0.0.1) | listen address |
 | `ISSUER_GATEWAY_TIMEOUT_MS` (15000) | per-request issuer API and SEP-8 HTTP timeout in milliseconds, including the response body; integer from 1 to 2147483647 (invalid values fail before the request) |
 | `DATABASE_URL` | Postgres, for `audit_log` and `issuer_idempotency` |
-| `SPIKO_`, `ETHERFUSE_`, `FRANKLIN_` + `API_BASE_URL`, `API_KEY`, `SEP8_APPROVAL_SERVER_URL` | per-issuer back office (nine variables) |
+| `SPIKO_`, `ETHERFUSE_`, `FRANKLIN_` + `API_BASE_URL`, `API_KEY`, `SEP8_APPROVAL_SERVER_URL` | per-issuer back office: nine variables, listed below |
+
+### Per-issuer variables
+
+Nine variables, three per issuer, read in `src/registry.ts` each time an adapter is built:
+
+| variable | required | default | secret | purpose |
+|---|---|---|---|---|
+| `SPIKO_API_BASE_URL` | required to serve Spiko | none | no | Base URL of Spiko's back-office API. Trailing slashes are removed; `/v1/...` paths are appended to it. |
+| `SPIKO_API_KEY` | required to serve Spiko | none | **yes** | Sent to the back-office API as `Authorization: Bearer <key>`. |
+| `SPIKO_SEP8_APPROVAL_SERVER_URL` | optional | `<SPIKO_API_BASE_URL>/sep8` | no | Spiko's SEP-8 approval server, used as given. |
+| `ETHERFUSE_API_BASE_URL` | required to serve Etherfuse | none | no | Base URL of Etherfuse's back-office API. Trailing slashes are removed; `/v1/...` paths are appended to it. |
+| `ETHERFUSE_API_KEY` | required to serve Etherfuse | none | **yes** | Sent to the back-office API as `Authorization: Bearer <key>`. |
+| `ETHERFUSE_SEP8_APPROVAL_SERVER_URL` | optional | `<ETHERFUSE_API_BASE_URL>/sep8` | no | Etherfuse's SEP-8 approval server, used as given. |
+| `FRANKLIN_API_BASE_URL` | required to serve Franklin | none | no | Base URL of Franklin's back-office API. Trailing slashes are removed; `/v1/...` paths are appended to it. |
+| `FRANKLIN_API_KEY` | required to serve Franklin | none | **yes** | Sent to the back-office API as `Authorization: Bearer <key>`. |
+| `FRANKLIN_SEP8_APPROVAL_SERVER_URL` | optional | `<FRANKLIN_API_BASE_URL>/sep8` | no | Franklin's SEP-8 approval server, used as given. |
+
+- **Required means required for that issuer only.** The service starts with none of the nine set. An
+  issuer whose base URL or key is unset or empty is unusable: all five of its endpoints, `sep8-approve`
+  included, answer HTTP 500, because the adapter refuses to be built
+  (`<Issuer>Adapter: missing required config: baseUrl, apiKey`, naming whichever is missing). The other
+  issuers are unaffected.
+- **Secrets.** The three `*_API_KEY` values are credentials: keep them out of version control and logs.
+  The URLs are not secret. (`INTERNAL_API_TOKEN` and `DATABASE_URL` above are secrets too.)
+- **SEP-8 fallback.** When `<ISSUER>_SEP8_APPROVAL_SERVER_URL` is unset or empty, the adapter posts to
+  the issuer's base URL, after trailing slashes are removed, plus `/sep8`. When it is set, it is used
+  exactly as written, with no trimming and no path added. Setting it does not make an issuer usable on
+  its own: the base URL and key are still required. The SEP-8 request carries no API key.
 
 ## Source map
 
