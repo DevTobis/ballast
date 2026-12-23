@@ -8,6 +8,7 @@
  * told otherwise. Callers (e.g. `services/api`'s pledge/exit/liquidation handlers, or
  * `services/keeper`) reach it over a private network, not the public internet.
  */
+import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { createDatabase, schema, type Database } from "@ballast/db";
 import { internalBindHost, loadInternalToken, requireInternalToken } from "@ballast/network-config";
@@ -61,12 +62,31 @@ const defaultLogger = createLogger("issuer-gateway");
 /** What a caller is told when it sends no body, or one that is not a JSON object. */
 export const MISSING_BODY_ERROR = "request body must be a JSON object";
 
+/** Who asked, as recorded in every audit row. */
+interface CallerIdentity {
+  requestId: string;
+  caller: string;
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    identity: CallerIdentity;
+  }
+}
+
+/** A header value worth logging: 1-128 printable ASCII characters. Anything else counts as absent. */
+function identityHeader(value: string | string[] | undefined): string | undefined {
+  return typeof value === "string" && /^[\x20-\x7e]{1,128}$/.test(value) ? value : undefined;
+}
+
 async function audit(
   db: Database,
   action: string,
-  payload: Record<string, unknown>,
+  identity: CallerIdentity,
+  fields: Record<string, unknown>,
   logger: IssuerGatewayLogger = defaultLogger,
 ): Promise<void> {
+  const payload = { ...fields, ...identity };
   try {
     await db.insert(schema.auditLog).values({
       actor: "issuer-gateway",
@@ -88,6 +108,16 @@ export function buildServer(
 ): FastifyInstance {
   const app = Fastify({ logger: false });
   requireInternalToken(app, internalToken);
+
+  // Registered after the token check, so only an authenticated request gets an identity. Both
+  // headers are self-reported: they say who a trusted caller claims to be, not who it proved to be.
+  app.addHook("onRequest", async (req, reply) => {
+    req.identity = {
+      requestId: identityHeader(req.headers["x-request-id"]) ?? randomUUID(),
+      caller: identityHeader(req.headers["x-caller"]) ?? "unknown",
+    };
+    reply.header("x-request-id", req.identity.requestId);
+  });
 
   // Every route here reads fields off a JSON object. A request with no body, or with a body
   // that is `null`, an array or a bare string or number, is the caller's mistake: answer 400
@@ -160,7 +190,7 @@ export function buildServer(
       const { assetCode, holderAddress } = req.body;
       const adapter = getAdapter(code);
       const result = await adapter.requestAuthorization(assetCode, holderAddress);
-      await audit(db, "issuer.authorize", { issuerCode: code, assetCode, holderAddress, result }, logger);
+      await audit(db, "issuer.authorize", req.identity, { issuerCode: code, assetCode, holderAddress, result }, logger);
       return reply.send(result);
     },
   );
@@ -172,7 +202,7 @@ export function buildServer(
       const { assetCode, txXdr } = req.body;
       const adapter = getAdapter(code);
       const result = await adapter.requestSep8Approval(assetCode, txXdr);
-      await audit(db, "issuer.sep8_approve", { issuerCode: code, assetCode, result }, logger);
+      await audit(db, "issuer.sep8_approve", req.identity, { issuerCode: code, assetCode, result }, logger);
       return reply.send(result);
     },
   );
@@ -191,7 +221,7 @@ export function buildServer(
         { assetCode, holderAddress, units: amount.toString() },
         (options) => adapter.requestLienFreeze(assetCode, holderAddress, amount, options),
         (result, idempotencyKey) =>
-          audit(db, "issuer.lien_freeze", { issuerCode: code, assetCode, holderAddress, units, idempotencyKey, result }, logger),
+          audit(db, "issuer.lien_freeze", req.identity, { issuerCode: code, assetCode, holderAddress, units, idempotencyKey, result }, logger),
       );
     },
   );
@@ -203,7 +233,7 @@ export function buildServer(
       const { assetCode, lienRef } = req.body;
       const adapter = getAdapter(code);
       await adapter.requestLienRelease(assetCode, lienRef);
-      await audit(db, "issuer.lien_release", { issuerCode: code, assetCode, lienRef }, logger);
+      await audit(db, "issuer.lien_release", req.identity, { issuerCode: code, assetCode, lienRef }, logger);
       return reply.send({ ok: true });
     },
   );
@@ -222,7 +252,7 @@ export function buildServer(
         { assetCode, units: amount.toString(), destination },
         (options) => adapter.requestRedemption(assetCode, amount, destination, options),
         (result, idempotencyKey) =>
-          audit(db, "issuer.redeem", { issuerCode: code, assetCode, units, destination, idempotencyKey, result }, logger),
+          audit(db, "issuer.redeem", req.identity, { issuerCode: code, assetCode, units, destination, idempotencyKey, result }, logger),
       );
     },
   );

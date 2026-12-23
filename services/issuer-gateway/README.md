@@ -62,6 +62,14 @@ returns 500. Adapters are built per request, so issuers can be configured indepe
   replaced with whatever each issuer provides under its integration agreement. Nothing here has run
   against a real issuer.
 
+## Caller identity
+
+Callers must send `x-caller`, a short name for the service making the request (for example `keeper`).
+`x-request-id` is optional; a UUID is generated when it is absent. Every response to an authenticated
+request returns `x-request-id`, and every `audit_log` payload records `requestId` and `caller`
+(`unknown` if `x-caller` is missing). Values longer than 128 characters or not printable ASCII are
+treated as absent. Both are self-reported and are not proof of who called.
+
 ## Security
 
 Every request needs `x-internal-token` equal to `INTERNAL_API_TOKEN` (at least 32 characters,
