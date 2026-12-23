@@ -60,7 +60,7 @@ transaction each, read from Horizon:
 | `PledgeVault.liquidate` (one asset) | 0.0011547 XLM | 0.0016516 XLM |
 | `RepoDvp.call_margin` | 0.0008265 XLM | 0.0013223 XLM |
 | `RepoDvp.default_close` | 0.0018658 XLM | 0.0023748 XLM |
-| `RepoDvp.unwind` | 0.0019075 XLM | 0.0023748 XLM |
+| `RepoDvp.unwind` | 0.0019075 XLM | 0.0024097 XLM |
 
 These are single samples on testnet with small lines. Resource fees depend on how much state a call reads
 and writes and on network settings, so treat them as the right order of magnitude and measure your own
