@@ -1,6 +1,6 @@
 import type { IssuerNavAdapter } from "./types.js";
 import { getJson, trimTrailingSlash } from "./liveNavShared.js";
-import { decimalStringToScaled } from "../scaled.js";
+import { decimalStringToScaled } from "@ballast/domain-types";
 
 export const SPIKO_PUBLIC_API = "https://public-api.spiko.io/v0";
 

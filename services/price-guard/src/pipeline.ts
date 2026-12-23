@@ -17,7 +17,7 @@ import { getIndependentFeedAdapter, getIssuerNavAdapter } from "./adapters/regis
 import { divergenceBps } from "./divergence.js";
 import { attestNav } from "./navAttestor.js";
 import { assessNavAge } from "./navSchedule.js";
-import { scaledToDecimalString } from "./scaled.js";
+import { scaledToDecimalString } from "@ballast/domain-types";
 import { submitSignedTx, type KmsSigner, type SubmitResult } from "@ballast/operator-signing";
 
 const alerter = createConsoleAlerter("price-guard");

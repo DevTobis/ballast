@@ -8,7 +8,7 @@ import type { AssetConfig } from "@ballast/domain-types";
 import { createOperatorSigner } from "@ballast/operator-signing";
 import { createGuardedRunner, shouldRunOnStart } from "./cycleGuard.js";
 import { runPriceUpdateCycle } from "./pipeline.js";
-import { decimalStringToScaled } from "./scaled.js";
+import { decimalStringToScaled } from "@ballast/domain-types";
 
 const logger = createLogger("price-guard");
 const alerter = createConsoleAlerter("price-guard");

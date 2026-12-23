@@ -54,7 +54,7 @@
  * Sample JSON Output (Franklin / no public NAV):
  *   {"nav":null,"feed":{"value":"10000000","ts":1791445540}}
  */
-import { scaledToDecimalString } from "./scaled.js";
+import { scaledToDecimalString } from "@ballast/domain-types";
 import { getIndependentFeedAdapter, getIssuerNavAdapter } from "./adapters/registry.js";
 import { divergenceBps } from "./divergence.js";
 

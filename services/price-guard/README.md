@@ -140,7 +140,8 @@ The smoke test requires:
   `liveNavShared.ts` (10s timeout, one retry on network error, none on HTTP error).
 - `src/navAttestor.ts`, `src/navSignature.ts`: NAV message format and Ed25519 check; keep it identical to the contract's.
 - `src/navSchedule.ts`: when a NAV is overdue under the asset's `navSchedule`.
-- `src/scaled.ts`: decimal string to and from 1e7 integers. `src/smoke.ts`, `src/seedShadow.ts`: the two scripts.
+- `src/smoke.ts`, `src/seedShadow.ts`: the two scripts. Decimal string to and from 1e7 integers, including the
+  negative-value policy, lives in [`@ballast/domain-types`](../../packages/domain-types/README.md).
 
 ## Precision and scaling
 
