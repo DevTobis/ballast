@@ -188,6 +188,40 @@ describe("runCureExpiryJob", () => {
     expect(submitMock).not.toHaveBeenCalled();
   });
 
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+  const armed = () =>
+    clients(
+      { state: "Liquidation", priceStatus: "Ok" },
+      { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" },
+    );
+  // Newest first. A 1500s window has run out only when counted from the margin call 30 minutes ago.
+  const flapping = () => [
+    { toState: "Liquidation", createdAt: minutesAgo(0) },
+    { toState: "MarginCall", createdAt: minutesAgo(5) },
+    { toState: "Liquidation", createdAt: minutesAgo(20) },
+    { toState: "MarginCall", createdAt: minutesAgo(30) },
+    { toState: "Healthy", createdAt: minutesAgo(120) },
+  ];
+
+  it("does not restart the cure clock when a line flips between MarginCall and Liquidation", async () => {
+    const { db } = makeDb(fixtures(flapping(), { ...LINE, cureWindowS: 1500 }));
+    const c = armed();
+
+    expect(await run(db, c)).toEqual({ processed: 1, skipped: 0, errors: [] });
+    expect(c.creditLine.liquidate).toHaveBeenCalledWith("GKEEPER", 42n, "transfer");
+  });
+
+  it("restarts the cure clock after a Healthy event in the middle of the history", async () => {
+    const events = flapping();
+    events.splice(2, 0, { toState: "Healthy", createdAt: minutesAgo(10) });
+    const { db } = makeDb(fixtures(events, { ...LINE, cureWindowS: 1500 }));
+    const c = armed();
+
+    // The stretch now starts 5 minutes ago, still inside the window.
+    expect(await run(db, c)).toEqual({ processed: 0, skipped: 1, errors: [] });
+    expect(c.creditLine.liquidate).not.toHaveBeenCalled();
+  });
+
   it("in a dry run, stops a liquidation at its first call and writes nothing", async () => {
     vi.stubEnv("KEEPER_DRY_RUN", "true");
     signer.sign.mockClear();
