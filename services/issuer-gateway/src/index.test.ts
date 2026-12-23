@@ -54,6 +54,42 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("issuer-gateway caller identity", () => {
+  const authorize = (app: ReturnType<typeof buildServer>, headers: Record<string, string>) =>
+    app.inject({
+      method: "POST",
+      url: "/internal/issuers/spiko/authorize",
+      headers: { ...AUTH, ...headers },
+      payload: { assetCode: "EUTBL", holderAddress: "GHOLDER" },
+    });
+
+  it("records the caller and request id it was given and returns the id", async () => {
+    const { db, auditRows } = fakeDb();
+    const res = await authorize(buildServer(db, TOKEN), { "x-request-id": "req-123", "x-caller": "keeper" });
+
+    expect(res.headers["x-request-id"]).toBe("req-123");
+    expect(auditRows[0].payload).toMatchObject({ requestId: "req-123", caller: "keeper" });
+  });
+
+  it("generates a request id and records an unknown caller when the headers are absent", async () => {
+    const { db, auditRows } = fakeDb();
+    const res = await authorize(buildServer(db, TOKEN), {});
+
+    const requestId = res.headers["x-request-id"];
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(auditRows[0].payload).toMatchObject({ requestId, caller: "unknown" });
+  });
+
+  it("ignores header values that are too long to log", async () => {
+    const { db, auditRows } = fakeDb();
+    const long = "x".repeat(129);
+    const res = await authorize(buildServer(db, TOKEN), { "x-request-id": long, "x-caller": long });
+
+    expect(res.headers["x-request-id"]).not.toBe(long);
+    expect(auditRows[0].payload).toMatchObject({ caller: "unknown" });
+  });
+});
+
 describe("issuer-gateway internal endpoints", () => {
   it("POST /internal/issuers/spiko/authorize", async () => {
     const { db, auditRows } = fakeDb();
