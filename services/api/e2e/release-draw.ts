@@ -16,13 +16,16 @@
 import { UNIT, act, assert, borrower, call, lender, login, run, seededAsset, step, units, waitFor, type Built, type LineDetail } from "./lib.js";
 
 /**
- * The two ways `act` reports a refused draw: the contract rejects the simulation at build time (the
- * API answers 422), or the submitted transaction settles as `failed`.
+ * The ways `act` reports a refused draw: the contract rejects the simulation at build time (the API
+ * answers 422), or the submitted transaction settles as `failed`. The latter is a 422 from
+ * `/v1/tx/submit`, or a failed assertion when `act` had to fall back to polling `settle`.
  */
 function isDrawRefusal(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return (
-    /\/draws -> 422: .*contract rejected the request/s.test(message) || /\/draws tx \S+ is failed$/.test(message)
+    /\/draws -> 422: .*contract rejected the request/s.test(message) ||
+    /\/v1\/tx\/submit -> 422: .*"status":"failed"/s.test(message) ||
+    /\/draws tx \S+ is failed$/.test(message)
   );
 }
 
