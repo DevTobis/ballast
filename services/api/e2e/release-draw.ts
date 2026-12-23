@@ -15,6 +15,20 @@
  */
 import { UNIT, act, assert, borrower, call, lender, login, run, seededAsset, step, units, waitFor, type Built, type LineDetail } from "./lib.js";
 
+/**
+ * The ways `act` reports a refused draw: the contract rejects the simulation at build time (the API
+ * answers 422), or the submitted transaction settles as `failed`. The latter is a 422 from
+ * `/v1/tx/submit`, or a failed assertion when `act` had to fall back to polling `settle`.
+ */
+function isDrawRefusal(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return (
+    /\/draws -> 422: .*contract rejected the request/s.test(message) ||
+    /\/v1\/tx\/submit -> 422: .*"status":"failed"/s.test(message) ||
+    /\/draws tx \S+ is failed$/.test(message)
+  );
+}
+
 async function main() {
   const lenderSession = await login(lender);
   const borrowerSession = await login(borrower);
@@ -64,8 +78,9 @@ async function main() {
   try {
     await act(borrowerSession, borrower, "POST", `${linePath}/draws`, { amount: units(40), to: borrower.publicKey() });
     drewAnyway = true;
-  } catch {
-    // Refused at build time or on submission: either way the draw did not happen.
+  } catch (err) {
+    // Only the refusal counts: an outage or a bad token here would make this check vacuous.
+    if (!isDrawRefusal(err)) throw err;
   }
   assert(!drewAnyway, "a draw the remaining collateral cannot support is refused");
   line = await readLine();
