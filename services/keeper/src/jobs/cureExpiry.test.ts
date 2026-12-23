@@ -426,4 +426,40 @@ describe("runCureExpiryJob", () => {
     expect(updated).toContainEqual({ table: schema.creditLine, set: { status: "liquidating" } });
     expect(fixs.get(schema.liquidation)).toHaveLength(1);
   });
+
+  it("resumes at the vault on the next run when the vault call failed after CreditLine.liquidate landed", async () => {
+    const rows = fixtures([{ toState: "Liquidation", createdAt: longAgo() }]);
+    const { db, inserted, updated } = makeDb(rows);
+    const view = { state: "Liquidation", priceStatus: "Ok" };
+    const onChain = { breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" };
+
+    // Run 1: credit_line.liquidate lands, pledge_vault.liquidate is rejected.
+    const first = clients(view, { ...onChain, status: "Open" });
+    submitMock.mockReset();
+    submitMock
+      .mockResolvedValueOnce({ hash: "credit-hash", status: "SUCCESS" })
+      .mockRejectedValueOnce(new Error("vault rpc down"));
+
+    expect(await run(db, first)).toEqual({
+      processed: 0,
+      skipped: 0,
+      errors: [{ id: "line-1", message: "vault rpc down" }],
+    });
+    expect(submitMock).toHaveBeenCalledTimes(2);
+    expect(inserted).toEqual([]);
+    expect(updated).toEqual([]);
+
+    // Run 2: the chain says Liquidating and the vault still holds the collateral.
+    const second = clients(view, { ...onChain, status: "Liquidating" });
+    submitMock.mockReset();
+    submitMock.mockResolvedValue({ hash: "vault-hash", status: "SUCCESS" });
+
+    expect(await run(db, second)).toEqual({ processed: 1, skipped: 0, errors: [] });
+    expect(second.creditLine.liquidate).not.toHaveBeenCalled();
+    expect(second.vault.liquidate).toHaveBeenCalledWith("GKEEPER", 42n, "CASSET", 1_500_000_000n, "GLENDER");
+    expect(submitMock).toHaveBeenCalledTimes(1);
+    expect(updated).toContainEqual({ table: schema.creditLine, set: { status: "liquidating" } });
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].values).toMatchObject({ units: "150.0000000", txHashes: ["vault-hash"] });
+  });
 });
