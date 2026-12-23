@@ -800,6 +800,8 @@ GET    /v1/webhooks/subscriptions                           list the caller's su
 PATCH  /v1/webhooks/subscriptions/{id}                      change a subscription                                  Added
 DELETE /v1/webhooks/subscriptions/{id}                      deactivate a subscription; its history is kept         Added
 GET    /v1/webhooks/subscriptions/{id}/deliveries           delivery attempts for a subscription                   Added
+POST   /v1/webhooks/subscriptions/{id}/rotate-secret        new signing secret, returned once; the old one signs   Added
+                                                            alongside it for 24 h
 POST   /v1/webhooks/deliveries/{id}/redeliver               put a dead-lettered delivery back in the queue         Added
 
 Service

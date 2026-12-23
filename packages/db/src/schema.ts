@@ -520,6 +520,10 @@ export const webhookSubscription = pgTable("webhook_subscription", {
   url: text("url").notNull(),
   events: jsonb("events").notNull(),
   secretCiphertext: text("secret_ciphertext").notNull(),
+  /** The secret replaced by the last rotation (#904). Deliveries are signed with it as well until
+   * `previousSecretExpiresAt`, so a subscriber can switch over without dropping one. */
+  previousSecretCiphertext: text("previous_secret_ciphertext"),
+  previousSecretExpiresAt: timestamp("previous_secret_expires_at", { withTimezone: true }),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

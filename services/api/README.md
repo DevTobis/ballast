@@ -83,7 +83,9 @@ delivery is a POST with:
 
 - `x-ballast-event`, `x-ballast-delivery`
 - `x-ballast-signature: t=<unix>,v1=<hex>` where `v1` is the HMAC-SHA256 of `<t>.<raw body>` under your
-  secret. Recompute it, compare in constant time, and reject if `t` is more than 5 minutes old.
+  secret. Recompute it, compare in constant time, and reject if `t` is more than 5 minutes old. During a
+  secret rotation the header carries two values, `t=<unix>,v1=<new>,v1=<old>`. Accept the delivery if any
+  `v1` matches the secret you hold; do not parse the header into a map, which keeps only one of them.
 
 A non-2xx answer is retried after 30s, 2m, 10m, 1h and 6h. After the sixth failed attempt the delivery is
 dead-lettered; see it under `GET /v1/webhooks/subscriptions/:id/deliveries` and requeue it with
@@ -97,6 +99,14 @@ must be on the allowlist: `WEBHOOK_ALLOWED_PORTS` (comma-separated, e.g. `443,84
 port is refused with `webhook URL port <n> is not allowed (allowed: …)`.
 
 An active subscription can be updated with `PATCH /v1/webhooks/subscriptions/:id` accepting optional `url` (re-validated against the private address filter) and `events`. Only the owning party can patch its subscription. The signing secret is retained unchanged and is omitted from the response.
+
+To replace the signing secret, call `POST /v1/webhooks/subscriptions/:id/rotate-secret`. It returns
+`{ id, secret, previousSecretExpiresAt }`, and like at creation the new secret is shown only this once.
+For the next 24 hours every delivery is signed with both secrets, so switch your receiver to the new one
+within that window and nothing is dropped. After `previousSecretExpiresAt` only the new secret signs.
+Rotating again inside the window retires the secret that was current, so at most two are ever valid. Each
+rotation writes a `webhook.rotate_secret` audit entry with the subscription id and the expiry, never a
+secret. Only the owning party can rotate, and an inactive subscription answers 404.
 
 ## Compliance gate
 
