@@ -164,6 +164,22 @@ describe("runCureExpiryJob", () => {
     expect(c.creditLine.liquidate).not.toHaveBeenCalled();
   });
 
+  it.each(["Stale", "Degraded"] as const)(
+    "skips a line in Liquidation state when priceStatus is %s without poking or liquidating",
+    async (priceStatus) => {
+      const { db } = makeDb(fixtures([{ toState: "Liquidation", createdAt: longAgo() }]));
+      const c = clients(
+        { state: "Liquidation", priceStatus },
+        { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" },
+      );
+
+      expect(await run(db, c)).toEqual({ processed: 0, skipped: 1, errors: [] });
+      expect(c.creditLine.poke).not.toHaveBeenCalled();
+      expect(c.creditLine.liquidate).not.toHaveBeenCalled();
+      expect(submitMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("pokes to arm the breach flag first, and liquidates nothing in that run", async () => {
     const { db } = makeDb(fixtures([{ toState: "Liquidation", createdAt: longAgo() }]));
     const c = clients({ state: "Liquidation", priceStatus: "Ok" }, { status: "Open", breachLedger: null });
