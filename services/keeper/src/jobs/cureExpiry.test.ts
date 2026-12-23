@@ -127,6 +127,7 @@ const run = (db: any, c: ReturnType<typeof clients>) =>
   runCureExpiryJob(db, c.creditLine as any, c.vault as any, signer as any);
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
@@ -222,6 +223,36 @@ describe("runCureExpiryJob", () => {
 
     expect(await run(db, c)).toEqual({ processed: 0, skipped: 1, errors: [] });
     expect(submitMock).not.toHaveBeenCalled();
+  });
+
+  it("liquidates at exactly breachStart + cureWindowS and skips 1ms earlier", async () => {
+    vi.useFakeTimers();
+    const breachStart = new Date("2026-01-01T00:00:00.000Z");
+    const windowMs = LINE.cureWindowS * 1000;
+
+    // 1ms before expiry -> skipped
+    vi.setSystemTime(new Date(breachStart.getTime() + windowMs - 1));
+    const before = makeDb(
+      fixtures([{ toState: "Liquidation", createdAt: breachStart }]),
+    );
+    const cBefore = clients(
+      { state: "Liquidation", priceStatus: "Ok" },
+      { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" },
+    );
+    expect(await run(before.db, cBefore)).toEqual({ processed: 0, skipped: 1, errors: [] });
+    expect(submitMock).not.toHaveBeenCalled();
+
+    // Exactly at expiry -> liquidated
+    vi.setSystemTime(new Date(breachStart.getTime() + windowMs));
+    const at = makeDb(
+      fixtures([{ toState: "Liquidation", createdAt: breachStart }]),
+    );
+    const cAt = clients(
+      { state: "Liquidation", priceStatus: "Ok" },
+      { status: "Open", breachLedger: 100, pledgedUnits: 1_500_000_000n, asset: "CASSET" },
+    );
+    expect(await run(at.db, cAt)).toEqual({ processed: 1, skipped: 0, errors: [] });
+    expect(cAt.creditLine.liquidate).toHaveBeenCalledWith("GKEEPER", 42n, "transfer");
   });
 
   const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
