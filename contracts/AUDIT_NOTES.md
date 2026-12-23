@@ -270,7 +270,8 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   `queue_role_change` / `execute_role_change` (48h), while the admin moves with the two-step
   `propose_admin` / `accept_admin` pair. A publisher rotation preserves `LastGood`, a `Halted` latch,
   asset configs and issuer keys; it does not automatically re-register the NAV attestor key, so
-  `configure_issuer_key` must be called too when the publisher is the attestor.
+  `ConfigChange::IssuerPubKey` must be queued too (`queue_config`, 48h, once per asset) when the
+  publisher is the attestor. `configure_issuer_key` only accepts an asset's first key.
 - `max_staleness_s` is per asset; RedStone's RWA feeds update every 1-2 hours, so values under that
   make the guard refuse to lend.
 

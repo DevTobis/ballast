@@ -6,6 +6,9 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- Operator runbooks in `docs/runbooks/` for low operator balance, reconciliation break, indexer lag and key
+  rotation, a `price_degraded` section in the halt runbook, and an index by alert name (#774). `contracts/README.md`
+  now queues the NAV key change when rotating the publisher; the step it gave before is rejected by the contract.
 - `PRD.md` section 9 lists every route `services/api` registers (41, up from 17), with how each is authenticated, where
   behaviour differs from the original design, which webhook events are deliverable and which are reserved, and a
   "Not yet" list. `services/api/src/__tests__/prd-routes.test.ts` fails when the list and the code disagree (#923).
