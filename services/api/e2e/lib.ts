@@ -33,18 +33,54 @@ export function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`e2e assertion failed: ${message}`);
 }
 
-export async function call<T>(method: string, path: string, token: string | null, body?: unknown): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
-    method,
-    headers: {
-      ...(body !== undefined ? { "content-type": "application/json" } : {}),
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status}: ${text}`);
-  return JSON.parse(text) as T;
+export const REQUEST_TIMEOUT_MS = Number(process.env.E2E_TIMEOUT_MS ?? 30_000);
+export const MAX_GET_RETRIES = 3;
+export const RETRY_BACKOFF_MS = 500;
+
+export async function call<T>(
+  method: string,
+  path: string,
+  token: string | null,
+  body?: unknown,
+  opts: { timeoutMs?: number; retries?: number; backoffMs?: number } = {},
+): Promise<T> {
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const isIdempotent = method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD";
+  const maxRetries = isIdempotent ? (opts.retries ?? MAX_GET_RETRIES) : 0;
+  const backoffMs = opts.backoffMs ?? RETRY_BACKOFF_MS;
+
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(`${API_URL}${path}`, {
+        method,
+        headers: {
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      text = await res.text();
+    } catch (err) {
+      if (attempt < maxRetries) {
+        await new Promise((resolve) => setTimeout(resolve, backoffMs * 2 ** attempt));
+        continue;
+      }
+      throw err;
+    }
+    if (res.status >= 500 && attempt < maxRetries) {
+      await new Promise((resolve) => setTimeout(resolve, backoffMs * 2 ** attempt));
+      continue;
+    }
+    if (!res.ok) {
+      const err = new Error(`${method} ${path} -> ${res.status}: ${text}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return JSON.parse(text) as T;
+  }
 }
 
 export async function callSigned(
@@ -107,11 +143,28 @@ export async function act<T extends Built>(
   method: string,
   path: string,
   body?: unknown,
+  opts: { pollIntervalMs?: number; pollTimeoutMs?: number } = {},
 ): Promise<T> {
   const built = await call<T>(method, path, session.token, body);
-  const settled = await call<{ status: string; txHash: string }>("POST", "/v1/tx/submit", session.token, {
-    signedXdr: sign(built.xdr, keypair),
-  });
+  let settled: { status: string; txHash: string };
+  try {
+    settled = await call<{ status: string; txHash: string }>("POST", "/v1/tx/submit", session.token, {
+      signedXdr: sign(built.xdr, keypair),
+    });
+  } catch (err) {
+    // Never retry POST /v1/tx/submit blindly after a timeout or 5xx: poll settle for the same hash.
+    const status = (err as { status?: number } | null)?.status;
+    if (status !== undefined && status < 500) {
+      throw err;
+    }
+    settled = await waitFor(
+      `tx ${built.txHash} settlement`,
+      () => call<{ status: string; txHash: string }>("POST", `/v1/tx/${built.txHash}/settle`, session.token),
+      (v) => v.status !== "pending",
+      opts.pollTimeoutMs ?? 5 * 60_000,
+      opts.pollIntervalMs ?? 5000,
+    );
+  }
   assert(settled.status === "settled", `${method} ${path} tx ${settled.txHash} is ${settled.status}`);
   assert(settled.txHash === built.txHash, "submitted hash matches the hash the API recorded");
   return built;
@@ -122,15 +175,30 @@ export async function waitFor<T>(
   read: () => Promise<T>,
   done: (value: T) => boolean,
   timeoutMs = 5 * 60_000,
+  intervalMs = 5000,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
+  let lastSeen: unknown = undefined;
+  let lastErr: unknown = undefined;
   for (;;) {
-    const value = await read();
-    if (done(value)) return value;
-    if (Date.now() > deadline) {
-      throw new Error(`e2e: timed out waiting for ${what}; last saw ${JSON.stringify(value)}`);
+    try {
+      const value = await read();
+      lastSeen = value;
+      lastErr = undefined;
+      if (done(value)) return value;
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status !== undefined && status < 500) throw err;
+      lastErr = err;
     }
-    await new Promise((resolve) => setTimeout(resolve, 5000));
+    if (Date.now() > deadline) {
+      const detail =
+        lastErr !== undefined
+          ? `last error: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+          : `last saw ${JSON.stringify(lastSeen)}`;
+      throw new Error(`e2e: timed out waiting for ${what}; ${detail}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 }
 

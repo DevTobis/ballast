@@ -71,7 +71,8 @@ process only, never to a service. Running a drill with `tsx` directly fails with
 | `STELLAR_NETWORK_PASSPHRASE` | `.env` (`dev-setup.sh`) | all |
 | `RWA_SAC` | `.env.<network>-deploy` | all |
 | `LENDER_SECRET`, `BORROWER_SECRET` | the wrapper, from `stellar keys secret lender` / `borrower` | all |
-| `API_URL` | the wrapper: `http://localhost:${API_PORT:-3000}` | all |
+| `API_URL` | the wrapper: `http://localhost:${API_PORT:-3000}` (defaults to `http://localhost:3000` in `lib.ts`) | all |
+| `E2E_TIMEOUT_MS` | optional per-request timeout in ms (defaults to `30000`) | all |
 | `NETWORK`, `ADMIN`, `PRICE_GUARD_CID`, `USDC_SAC` | `.env.<network>-deploy` | `liquidation` |
 | `CREDIT_LINE_CID` | `.env.<network>-deploy` | `liquidation` |
 | `NETWORK`, `ADMIN`, `PRICE_GUARD_CID`, `REPO_DVP_CID` | `.env.<network>-deploy` | `repo-margin` |
