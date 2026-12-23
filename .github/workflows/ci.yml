@@ -90,6 +90,8 @@ jobs:
         run: scripts/check-docker-context.sh
       - name: Compose files and Caddyfile are valid, with the expected services
         run: scripts/check-deploy-config.sh
+      - name: Deploy script refuses to replace an existing deployment without --force
+        run: scripts/check-deploy-guard.sh
 
   secret-scanning:
     name: Secret scanning
