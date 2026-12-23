@@ -630,6 +630,15 @@ fn clear_margin_call(trade: &mut RepoTrade) {
     trade.cure_deadline = None;
 }
 
+/// Computes the post-haircut collateral value shortfall required to return LTV to `margin_call_bps`.
+fn compute_margin_call_amount(exposure: i128, collateral_value: i128, margin_call_bps: u32) -> i128 {
+    let target_collateral = exposure
+        .checked_mul(BPS_DENOMINATOR)
+        .expect("repo-dvp: overflow computing margin target")
+        / margin_call_bps as i128;
+    (target_collateral - collateral_value).max(0)
+}
+
 /// Reads the guarded price and returns `(exposure, collateral_value, margin_state, price)` for a
 /// settled trade, or `None` when the price is not one the guard stands behind (`Degraded` or
 /// `Halted`). `exposure` is principal plus interest accrued up to `maturity_at`; `collateral_value` has the
@@ -1343,11 +1352,8 @@ impl RepoDvp {
             // non-negative whenever `classify` returns `MarginCall`/`Liquidation`, since that
             // only happens when `ltv_bps >= margin_call_bps`, i.e. `collateral_value` is already
             // at or below this target.
-            let target_collateral = exposure
-                .checked_mul(BPS_DENOMINATOR)
-                .expect("repo-dvp: overflow computing margin target")
-                / config.thresholds.margin_call_bps as i128;
-            trade.margin_call_amount = (target_collateral - collateral_value).max(0);
+            trade.margin_call_amount =
+                compute_margin_call_amount(exposure, collateral_value, config.thresholds.margin_call_bps);
             if !trade.pending_margin_call {
                 trade.pending_margin_call = true;
                 trade.cure_deadline = Some(now + cure_grace(&env));
@@ -1409,10 +1415,17 @@ impl RepoDvp {
             let config = read_asset_config(&env, &trade.asset);
             // Without a usable price the call stays open: the keeper clears it on its next
             // evaluation. Never clear a call on a price the guard does not stand behind.
-            if let Some((_, _, state, _)) = evaluate_margin(&env, &trade, &config) {
+            if let Some((exposure, collateral_value, state, _)) = evaluate_margin(&env, &trade, &config) {
                 if !matches!(state, MarginState::MarginCall | MarginState::Liquidation) {
                     clear_margin_call(&mut trade);
                     cured = true;
+                } else {
+                    // Recompute shortfall with the new units; leave cure_deadline unchanged.
+                    trade.margin_call_amount = compute_margin_call_amount(
+                        exposure,
+                        collateral_value,
+                        config.thresholds.margin_call_bps,
+                    );
                 }
             }
         }

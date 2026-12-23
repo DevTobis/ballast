@@ -953,12 +953,21 @@ fn a_top_up_that_is_not_enough_adds_collateral_but_leaves_the_call_open() {
     let id = settled_under_margin(&h);
     let repo = RepoDvpClient::new(&h.env, &h.repo);
     repo.call_margin(&h.keeper, &id);
+    let before = repo.trade(&id);
+    let before_deadline = before.cure_deadline.unwrap();
+    let before_amount = before.margin_call_amount;
 
     repo.top_up(&h.cash_borrower, &id, &PRICE_SCALE); // 101 units: still ~93.6% LTV
 
     let trade = repo.trade(&id);
+    let view = repo.margin_view(&id);
+    let expected_target = view.exposure * 10_000 / 8_000;
+    let expected_amount = (expected_target - view.collateral_value).max(0);
     assert!(trade.pending_margin_call);
     assert_eq!(trade.units, 101 * PRICE_SCALE);
+    assert_eq!(trade.cure_deadline.unwrap(), before_deadline);
+    assert!(trade.margin_call_amount < before_amount);
+    assert_eq!(trade.margin_call_amount, expected_amount);
 }
 
 #[test]
