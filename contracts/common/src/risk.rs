@@ -50,6 +50,53 @@ pub fn ltv_bps(debt: i128, collateral_value: i128) -> u32 {
     bps.clamp(0, u32::MAX as i128) as u32
 }
 
+/// The smallest (post-haircut) collateral value at which `debt` has an LTV of at most
+/// `target_ltv_bps`: `debt * 10_000 / target_ltv_bps`. The inverse of [`ltv_bps`].
+///
+/// Rounding: always up, so the result is enough to reach the target. One unit less is not:
+/// `ltv_bps(debt, required - 1) > target_ltv_bps`.
+///
+/// The target itself is reached, not beaten. `margin::classify` puts an LTV equal to a threshold
+/// inside that threshold's band, so a caller that has to leave the band passes `threshold - 1`.
+///
+/// Returns 0 when there is no debt. Panics when there is debt and `target_ltv_bps` is zero, since
+/// no amount of collateral gives a zero LTV, and when `debt * 10_000` overflows.
+pub fn required_collateral_value(debt: i128, target_ltv_bps: u32) -> i128 {
+    if debt <= 0 {
+        return 0;
+    }
+    assert!(
+        target_ltv_bps > 0,
+        "required_collateral_value: target_ltv_bps must be greater than zero"
+    );
+    let target = target_ltv_bps as i128;
+    let num = debt
+        .checked_mul(BPS_DENOMINATOR)
+        .expect("required_collateral_value: overflow");
+    num / target + if num % target != 0 { 1 } else { 0 }
+}
+
+/// The largest debt that `collateral_value` (post-haircut) supports at an LTV of at most
+/// `target_ltv_bps`: `collateral_value * target_ltv_bps / 10_000`.
+///
+/// Rounding: always down, so the result never passes the target. One unit more does:
+/// `ltv_bps(max_debt + 1, collateral_value) > target_ltv_bps`.
+///
+/// As with [`required_collateral_value`], the target itself is allowed: a caller that has to stay
+/// below a threshold passes `threshold - 1`.
+///
+/// Returns 0 for a zero target or for zero or negative collateral. Panics when
+/// `collateral_value * target_ltv_bps` overflows.
+pub fn max_debt(collateral_value: i128, target_ltv_bps: u32) -> i128 {
+    if collateral_value <= 0 {
+        return 0;
+    }
+    collateral_value
+        .checked_mul(target_ltv_bps as i128)
+        .expect("max_debt: overflow")
+        / BPS_DENOMINATOR
+}
+
 /// Panics unless `haircut_bps` is at most 100% ([`BPS_DENOMINATOR`]).
 ///
 /// [`collateral_value`] makes the same check, but only when a position is valued, which is after
@@ -91,6 +138,82 @@ mod test {
     fn ltv_bps_zero_collateral_is_max() {
         assert_eq!(ltv_bps(1, 0), u32::MAX);
         assert_eq!(ltv_bps(0, 0), 0);
+    }
+
+    // --- inverse LTV: required_collateral_value and max_debt (issue #796) ----------------------
+
+    #[test]
+    fn required_collateral_value_rounds_up() {
+        // (debt, target_ltv_bps, expected)
+        let cases = [
+            // Exact: 800 / 80% = 1_000, and a 100% target needs exactly the debt.
+            (800 * PRICE_SCALE, 8_000, 1_000 * PRICE_SCALE),
+            (500 * PRICE_SCALE, 10_000, 500 * PRICE_SCALE),
+            (4, 8_000, 5),
+            // Inexact: 1 / 80% = 1.25, 100 / 90% = 111.1..., 1 / 99.99% = 1.0001...
+            (1, 8_000, 2),
+            (100, 9_000, 112),
+            (1, 9_999, 2),
+            // The smallest target: 1 bp.
+            (7, 1, 70_000),
+            // No debt needs no collateral, whatever the target.
+            (0, 8_000, 0),
+            (-1, 8_000, 0),
+            (0, 0, 0),
+        ];
+        for (debt, target, expected) in cases {
+            assert_eq!(
+                required_collateral_value(debt, target),
+                expected,
+                "debt={debt}, target={target}"
+            );
+        }
+    }
+
+    #[test]
+    fn max_debt_rounds_down() {
+        // (collateral_value, target_ltv_bps, expected)
+        let cases = [
+            // Exact: 80% of 1_000 = 800, and a 100% target allows the full value.
+            (1_000 * PRICE_SCALE, 8_000, 800 * PRICE_SCALE),
+            (500 * PRICE_SCALE, 10_000, 500 * PRICE_SCALE),
+            (5, 8_000, 4),
+            // Inexact: 80% of 2 = 1.6, 90% of 111 = 99.9, 99.99% of 1 = 0.9999
+            (2, 8_000, 1),
+            (111, 9_000, 99),
+            (1, 9_999, 0),
+            // A zero target allows no debt, and no collateral supports none.
+            (1_000 * PRICE_SCALE, 0, 0),
+            (0, 8_000, 0),
+            (-1, 8_000, 0),
+        ];
+        for (collateral, target, expected) in cases {
+            assert_eq!(
+                max_debt(collateral, target),
+                expected,
+                "collateral={collateral}, target={target}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "required_collateral_value: target_ltv_bps must be greater than zero"
+    )]
+    fn required_collateral_value_rejects_a_zero_target_with_debt() {
+        required_collateral_value(1, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "required_collateral_value: overflow")]
+    fn required_collateral_value_overflow_panics() {
+        required_collateral_value(i128::MAX / BPS_DENOMINATOR + 1, 8_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "max_debt: overflow")]
+    fn max_debt_overflow_panics() {
+        max_debt(i128::MAX / 8_000 + 1, 8_000);
     }
 
     // --- collateral_value haircut boundaries (issue #118) --------------------------------------
@@ -260,6 +383,21 @@ mod test {
 
             // Non-increasing in collateral value: c1 <= c2 => ltv(d, c1) >= ltv(d, c2)
             prop_assert!(ltv_bps(d1, min_c) >= ltv_bps(d1, max_c));
+        }
+
+        /// Both inverses land on the safe side of `ltv_bps`, and by no more than one unit.
+        #[test]
+        fn prop_inverse_ltv_is_tight_and_safe(
+            amount in 1i128..=10_000_000_000_000_000i128,
+            target in 1u32..=10_000u32,
+        ) {
+            let required = required_collateral_value(amount, target);
+            prop_assert!(ltv_bps(amount, required) <= target);
+            prop_assert!(ltv_bps(amount, required - 1) > target);
+
+            let debt = max_debt(amount, target);
+            prop_assert!(ltv_bps(debt, amount) <= target);
+            prop_assert!(ltv_bps(debt + 1, amount) > target);
         }
 
         #[test]
