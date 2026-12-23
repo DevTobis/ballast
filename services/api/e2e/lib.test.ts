@@ -2,14 +2,14 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 
 const testKeypair = Keypair.random();
-let lib: typeof import("../../e2e/lib.js");
+let lib: typeof import("./lib.js");
 
 beforeAll(async () => {
   process.env.STELLAR_NETWORK_PASSPHRASE = Networks.TESTNET;
   process.env.RWA_SAC = "CTESTSAC000000000000000000000000000000000000000000000000";
   process.env.LENDER_SECRET = testKeypair.secret();
   process.env.BORROWER_SECRET = testKeypair.secret();
-  lib = await import("../../e2e/lib.js");
+  lib = await import("./lib.js");
 });
 
 afterEach(() => {
@@ -82,6 +82,24 @@ describe("e2e/lib retries and timeouts", () => {
     const calledUrls = fetchMock.mock.calls.map((c) => String(c[0]));
     expect(calledUrls.filter((u) => u.endsWith("/v1/tx/submit"))).toHaveLength(1);
     expect(calledUrls.filter((u) => u.endsWith(`/v1/tx/${txHash}/settle`))).toHaveLength(2);
+  });
+
+  it("retries a GET whose connection drops while the body is read", async () => {
+    const dropped = new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(dropped)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(lib.call("GET", "/v1/assets", null, undefined, { backoffMs: 1 })).resolves.toEqual({ ok: true });
+  });
+
+  it("waitFor gives up at once on a client error", async () => {
+    const read = vi.fn().mockRejectedValue(Object.assign(new Error("not found"), { status: 404 }));
+
+    await expect(lib.waitFor("test", read, () => true, 1000, 1)).rejects.toThrow("not found");
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("waitFor tolerates transient read errors", async () => {

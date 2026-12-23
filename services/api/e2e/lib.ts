@@ -51,6 +51,7 @@ export async function call<T>(
 
   for (let attempt = 0; ; attempt++) {
     let res: Response;
+    let text: string;
     try {
       res = await fetch(`${API_URL}${path}`, {
         method,
@@ -61,6 +62,7 @@ export async function call<T>(
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(timeoutMs),
       });
+      text = await res.text();
     } catch (err) {
       if (attempt < maxRetries) {
         await new Promise((resolve) => setTimeout(resolve, backoffMs * 2 ** attempt));
@@ -68,7 +70,6 @@ export async function call<T>(
       }
       throw err;
     }
-    const text = await res.text();
     if (res.status >= 500 && attempt < maxRetries) {
       await new Promise((resolve) => setTimeout(resolve, backoffMs * 2 ** attempt));
       continue;
@@ -186,6 +187,8 @@ export async function waitFor<T>(
       lastErr = undefined;
       if (done(value)) return value;
     } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status !== undefined && status < 500) throw err;
       lastErr = err;
     }
     if (Date.now() > deadline) {
