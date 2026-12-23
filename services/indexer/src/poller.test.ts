@@ -220,6 +220,69 @@ describe("pollOnce", () => {
     });
   });
 
+  it("stores topic 'unknown' when topics are empty or the first topic fails to decode", async () => {
+    const inserted: Array<{
+      eventId: string;
+      ledger: number;
+      txHash: string;
+      contract: string;
+      topic: string;
+      data: any;
+    }> = [];
+    const db = fakeDb({ lastLedger: 5000, inserted });
+    const value = nativeToScVal(123n, { type: "i128" });
+    const badTopic = {
+      toXDR: () => "YmFkLXRvcGlj",
+      get type(): never {
+        throw new Error("bad topic ScVal");
+      },
+    } as any;
+
+    const getEvents = vi.fn().mockResolvedValue({
+      latestLedger: 5002,
+      events: [
+        {
+          id: "0000005001-0000000010",
+          ledger: 5001,
+          txHash: "hash-empty-topic",
+          contractId: "CCONTRACT1",
+          topic: [],
+          value,
+        },
+        {
+          id: "0000005001-0000000011",
+          ledger: 5001,
+          txHash: "hash-bad-topic",
+          contractId: "CCONTRACT1",
+          topic: [badTopic, nativeToScVal(77, { type: "u32" })],
+          value,
+        },
+      ],
+    });
+    const rpc = fakeRpc({ getEvents });
+
+    const result = await pollOnce(db, rpc, ["CCONTRACT1"]);
+
+    expect(result.insertedCount).toBe(2);
+    expect(inserted).toHaveLength(2);
+    expect(inserted[0]).toMatchObject({
+      eventId: "0000005001-0000000010",
+      ledger: 5001,
+      txHash: "hash-empty-topic",
+      contract: "CCONTRACT1",
+      topic: "unknown",
+    });
+    expect(inserted[0].data).toMatchObject({ value: "123", topics: [] });
+    expect(inserted[1]).toMatchObject({
+      eventId: "0000005001-0000000011",
+      ledger: 5001,
+      txHash: "hash-bad-topic",
+      contract: "CCONTRACT1",
+      topic: "unknown",
+    });
+    expect(inserted[1].data).toMatchObject({ value: "123", topics: [77] });
+  });
+
   it("first run: cold starts and records indexer_cursor at latestLedger", async () => {
     const cursors: Array<{ id: string; lastLedger: number }> = [];
     const db = fakeDb({ lastLedger: null, cursors });
