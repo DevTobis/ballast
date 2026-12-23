@@ -170,7 +170,7 @@ All topics use `symbol_short!`.
 
 | Topic | Topic arguments | Payload (in order) | Emitted by | When |
 |---|---|---|---|---|
-| `exit` | `holder: Address, asset: Address` | `usdc_out: i128` (bare value) | `exit`, `exit_before` (holder) | Atomic swap done: `units` of `asset` in, `usdc_out` USDC paid to `to` |
+| `exit` | `holder: Address, asset: Address` | `(units: i128, usdc_out: i128, price: i128, to: Address)` | `exit`, `exit_before` (holder) | Atomic swap done: `units` of `asset` in, `usdc_out` USDC paid to `to` |
 | `fund` | `admin_or_keeper: Address` | `amount: i128` (bare value) | `fund` (admin or keeper) | USDC float topped up |
 | `withdraw` | `token: Address` | `amount: i128` (bare value) | `withdraw` (admin) | USDC float or RWA inventory taken out. For an RWA, also reduces `Inventory(token)` |
 | `set_usdc` | `admin: Address` | `usdc: Address` | `set_usdc` (admin) | Payout token set |
@@ -186,8 +186,8 @@ All topics use `symbol_short!`.
 
 Field notes:
 
-- `exit` reports neither `units`, the price nor the recipient `to`; only the token transfer events
-  in the same transaction carry them (issue #831 proposes adding them).
+- `exit` publishes `(units, usdc_out, price, to)` so reconciliation and payout consumers can read
+  all fill fields directly from the event (updated from a bare `usdc_out` in #831).
 - `configure_asset` itself publishes nothing (issue #835). The timelocked path from #214
   (`queue_configure_asset` / `execute_configure_asset` / `cancel_configure_asset`) publishes
   `cfg_q`, `cfg_exec` and `cfg_canc`; `AssetConfig` is ExitDesk's own struct

@@ -1540,3 +1540,43 @@ mod sac {
         );
     }
 }
+
+#[test]
+fn exit_event_includes_units_usdc_out_price_and_recipient() {
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::{IntoVal, TryFromVal};
+
+    let h = setup();
+    configure_with_desk_daily_cap(&h, 100, 1_000_000 * PRICE_SCALE, 1_000_000 * PRICE_SCALE, 1_000_000 * PRICE_SCALE);
+    set_price(&h, PRICE_SCALE, PriceStatus::Ok);
+    fund_desk(&h, 10_000 * PRICE_SCALE);
+    let rwa = MockTokenClient::new(&h.env, &h.rwa);
+    let desk = ExitDeskClient::new(&h.env, &h.desk);
+    let holder = Address::generate(&h.env);
+    let recipient = Address::generate(&h.env);
+    let units = 100 * 10_000_000i128;
+
+    rwa.mint(&holder, &units);
+    let quote = desk.quote(&h.rwa, &units);
+    let out = desk.exit(&holder, &h.rwa, &units, &quote.usdc_out, &recipient);
+    assert_eq!(out, quote.usdc_out);
+
+    let events = h.env.events().all();
+    let desk_events = events.filter_by_contract(&h.desk);
+    let last = desk_events.events().last().expect("expected event from exit-desk");
+
+    let expected_topics: soroban_sdk::Vec<soroban_sdk::Val> =
+        (symbol_short!("exit"), holder, h.rwa.clone()).into_val(&h.env);
+    let expected_topics_xdr: soroban_sdk::xdr::ScVec = expected_topics.into();
+    let data_val: soroban_sdk::Val =
+        (units, quote.usdc_out, quote.price, recipient).into_val(&h.env);
+    let expected_data_xdr = soroban_sdk::xdr::ScVal::try_from_val(&h.env, &data_val)
+        .expect("failed to convert expected data to ScVal");
+
+    match &last.body {
+        soroban_sdk::xdr::ContractEventBody::V0(body) => {
+            assert_eq!(body.topics, expected_topics_xdr.into(), "topic mismatch");
+            assert_eq!(body.data, expected_data_xdr, "data mismatch");
+        }
+    }
+}

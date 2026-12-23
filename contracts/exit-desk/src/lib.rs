@@ -698,8 +698,10 @@ impl ExitDesk {
             .set(&inventory_key, &new_inventory);
         ttl::extend_persistent(&env, &inventory_key);
 
-        env.events()
-            .publish((symbol_short!("exit"), holder, asset), quote.usdc_out);
+        env.events().publish(
+            (symbol_short!("exit"), holder, asset),
+            (units, quote.usdc_out, quote.price, to),
+        );
 
         quote.usdc_out
     }
