@@ -933,14 +933,15 @@ mod test {
 
     #[test]
     fn release_leaving_ltv_one_bp_under_the_warning_threshold_works() {
-        // Same line, but 0.1 unit more stays behind: 700 / 1,000.1 = 6,999 bps, still Healthy.
+        // Same line, but 0.2 unit more stays behind: 700 / 1,000.2 = 6,998.6 bps, which rounds up
+        // to 6,999, still Healthy.
         let h = setup(0, 700 * PRICE_SCALE, PRICE_SCALE);
         h.token.mint(&h.borrower, &(2_000 * PRICE_SCALE));
         h.vault.pledge(&h.borrower, &1, &h.asset, &(2_000 * PRICE_SCALE));
 
-        h.vault.release(&h.borrower, &1, &h.asset, &(9_999 * PRICE_SCALE / 10));
+        h.vault.release(&h.borrower, &1, &h.asset, &(9_998 * PRICE_SCALE / 10));
 
-        assert_eq!(h.vault.position_units(&1, &h.asset), 10_001 * PRICE_SCALE / 10);
+        assert_eq!(h.vault.position_units(&1, &h.asset), 10_002 * PRICE_SCALE / 10);
     }
 
     #[test]

@@ -2326,7 +2326,7 @@ mod test {
             .sync_collateral(&h.admin, &id, &(1_000 * PRICE_SCALE));
 
         let to = Address::generate(&h.env);
-        // 699.9999999 is 1 stroop below 700 * PRICE_SCALE
+        // $699.90 is 6,999 bps of $1,000. One stroop under $700 would now round up to 7,000 (Warning).
         let amount = 6999 * PRICE_SCALE / 10;
         h.credit_line.draw(&h.borrower, &id, &amount, &to);
         assert_eq!(h.token.balance(&to), amount);
