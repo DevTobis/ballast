@@ -189,6 +189,22 @@ export interface DeliverTally {
   dead: number;
 }
 
+/**
+ * The secrets a delivery is signed with: the current one, then the one a rotation replaced while
+ * its grace period lasts (#904). An expired or missing previous secret is never used.
+ */
+export function signingSecrets(
+  sub: { secretCiphertext: string; previousSecretCiphertext?: string | null; previousSecretExpiresAt?: Date | null },
+  secretKey: string,
+  now: Date,
+): string[] {
+  const secrets = [decryptSecret(sub.secretCiphertext, secretKey, "WEBHOOK_SECRET_KEY")];
+  if (sub.previousSecretCiphertext && sub.previousSecretExpiresAt && sub.previousSecretExpiresAt > now) {
+    secrets.push(decryptSecret(sub.previousSecretCiphertext, secretKey, "WEBHOOK_SECRET_KEY"));
+  }
+  return secrets;
+}
+
 export async function deliverDue(db: Database, options: DeliverOptions): Promise<DeliverTally> {
   const { secretKey, allowHttp = false, allowedPorts, fetchImpl = fetch, resolve, log = () => {} } = options;
   const now = options.now ?? new Date();
@@ -242,7 +258,7 @@ export async function deliverDue(db: Database, options: DeliverOptions): Promise
           "content-type": "application/json",
           "x-ballast-event": delivery.event,
           "x-ballast-delivery": delivery.id,
-          "x-ballast-signature": signWebhook(decryptSecret(sub.secretCiphertext, secretKey, "WEBHOOK_SECRET_KEY"), timestampS, body),
+          "x-ballast-signature": signWebhook(signingSecrets(sub, secretKey, now), timestampS, body),
         },
         body,
       });
