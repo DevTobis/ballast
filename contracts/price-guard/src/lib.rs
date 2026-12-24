@@ -1,8 +1,4 @@
 #![cfg_attr(not(test), no_std)]
-// Contract entry points take their inputs as flat arguments (that's the on-chain interface), and
-// `#[contractimpl]` generates client functions with the same arity.
-#![allow(clippy::too_many_arguments)]
-#![allow(deprecated)]
 
 //! `PriceGuard` (PRD §6.2, §6.4, §8): the median/band/staleness/halt rules that stand between a
 //! manipulated or stale price and a draw/exit/repo/liquidation. Ballast never lends against a DEX
