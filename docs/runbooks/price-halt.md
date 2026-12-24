@@ -20,6 +20,23 @@ clear it, and clearing it asserts that the large move was real, not manipulation
 
 ---
 
+## If the alert is `price_degraded`
+
+`Degraded` is not a halt and there is nothing to confirm: **do not call `confirm_halt_cleared`**. The guard has
+fewer than two fresh sources that agree, so it holds the last good price and new draws are refused. It clears by
+itself once two sources are fresh and agree.
+
+1. Read `reason` and `source` in the alert, then the service log:
+   `dc logs --since 15m price-guard | grep -E '\[alert\]|cycle failed'` (`dc` is defined in the
+   [shell setup](README.md#shell-setup)).
+2. Check that the publisher can pay fees: [low-balance.md](low-balance.md).
+3. Read each source directly. This sends nothing (use your asset and issuer):
+   `pnpm --filter @ballast/service-price-guard smoke CETES:etherfuse`
+4. Compare the age of each reading with the asset's `max_staleness_s` (`asset_config`, below).
+
+**When to escalate:** two sources are fresh but disagree by more than `band_bps`, the publisher's transactions are
+rejected, or the asset is still `Degraded` after an hour and no upstream outage explains it.
+
 ## 1. Detect the halt
 
 The `price-guard` service and `services/indexer` alert on `status_changed` to `Halted` and on
@@ -158,16 +175,15 @@ stellar contract invoke \
 Then check that the monitoring alert has cleared, and note the new baseline in the incident
 record so the next on-call knows why the value moved.
 
-## 6. Escalate
+## 6. When to escalate
 
 Escalate instead of confirming when:
 
 - the sources disagree, any of them is stale, or only the DEX price moved;
 - the pending value keeps changing between reads (a live/rolling spike);
 - you suspect the publisher or issuer key is compromised — **do not confirm**; involve the
-  admin. A publisher rotation is the 48h `queue_role_change` path plus `configure_issuer_key`
-  (see [`contracts/README.md`](../../contracts/README.md)); the halt stays in place while that
-  runs;
+  admin. Cut off access to the key and rotate it with
+  [key-rotation.md](key-rotation.md) (a 48h timelock); the halt stays in place while that runs;
 - a liquidation is already overdue: it remains blocked until the halt is cleared, so the
   lender and the keeper job need to know the timeline;
 - the move is real but you believe the asset's bands are wrong. Bands can only be **tightened**

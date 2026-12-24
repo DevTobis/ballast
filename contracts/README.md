@@ -355,17 +355,20 @@ stellar contract invoke --id "$PRICE_GUARD_CID" --network testnet --source admin
 # 3. If the publisher key is also the NAV attestor (the default wiring — configure-nav-key.sh
 #    registers $PRICE_PUBLISHER as the issuer key), register the new raw Ed25519 public key.
 #    `publish_nav` verifies `sig` against the registered issuer key, not the price_publisher role,
-#    so the new publisher cannot publish NAV until this call lands.
+#    so the new publisher cannot publish NAV until this change executes. Replacing a registered key
+#    has its own 48h timelock (`configure_issuer_key` only accepts the first one), so queue it in
+#    step 1, once per asset, and execute it together with the role change.
 stellar contract invoke --id "$PRICE_GUARD_CID" --network testnet --source admin -- \
-  configure_issuer_key --admin "$ADMIN" --asset "$RWA_SAC" --asset_code "$ASSET_CODE_HEX" \
-  --issuer_pubkey "$NEW_PUBLISHER_KEY_HEX"
+  queue_config --admin "$ADMIN" --change "{\"IssuerPubKey\":[\"$RWA_SAC\",\"$NEW_PUBLISHER_KEY_HEX\"]}"
 stellar contract invoke --id "$PRICE_GUARD_CID" --network testnet --source admin -- \
-  configure_signature_requirement --admin "$ADMIN" --asset "$RWA_SAC" --required true
+  execute_config --id "$CONFIG_ID"
 ```
 
 Update `PRICE_PUBLISHER` in `.env.<network>-deploy` before re-running
 `scripts/configure-nav-key.sh`, and point the `price-guard` service at the new signing key
 (`PRICE_PUBLISHER_SIGNER_MODE` and its KMS/Vault/local key — see `services/price-guard/README.md`).
+The full procedure, including the Vault side, is
+[docs/runbooks/key-rotation.md](../docs/runbooks/key-rotation.md).
 The admin itself moves with the two-step `propose_admin` / `accept_admin` pair; every other role
 uses `queue_role_change` / `execute_role_change`.
 

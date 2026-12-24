@@ -118,6 +118,17 @@ You should see one `active` row per entry in `scripts/shadow-assets.json` (three
 (one minute by default) `docker compose ... logs price-guard` shows `price-guard: cycle complete` with
 `count` equal to that number of rows.
 
+## When an alert fires
+
+Set `ALERT_WEBHOOK_URL` in `deploy/.env.prod` to receive alerts. What to do about each one is in
+[`docs/runbooks/`](../docs/runbooks/README.md):
+
+- [Price Halted or Degraded](../docs/runbooks/price-halt.md)
+- [Operator balance low](../docs/runbooks/low-balance.md)
+- [Reconciliation break](../docs/runbooks/reconciliation-break.md)
+- [Indexer lag](../docs/runbooks/indexer-lag.md)
+- [Key rotation](../docs/runbooks/key-rotation.md) (Vault Transit, AppRole, SEP-10)
+
 ## Verified so far
 
 CI runs `scripts/check-service-image.sh` on every pull request: it builds the images, applies the

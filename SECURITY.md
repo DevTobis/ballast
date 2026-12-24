@@ -98,6 +98,9 @@ Controls that do exist in the code today (each has tests; none replaces the audi
 - **Contracts**: the trust model and deliberate limits are written up in
   [`contracts/AUDIT_NOTES.md`](contracts/AUDIT_NOTES.md).
 
+Operators: what to do when an alert fires, or when a key may have leaked, is in
+[`docs/runbooks/`](docs/runbooks/README.md), including [key rotation](docs/runbooks/key-rotation.md).
+
 None of the pre-mainnet list above is in place yet — this repo is at the "real code, real testnet deployment, unaudited"
 stage, not the "ready for real funds" stage. If you're evaluating whether to rely on this in
 production: don't, yet.
