@@ -215,6 +215,47 @@ mod test {
         );
     }
 
+    // --- overflow paths (issue #802) ----------------------------------------------------------
+    // Only `units * guarded_price` can overflow in `collateral_value`. Its second `checked_mul`
+    // cannot: `gross` is at most `i128::MAX / PRICE_SCALE` (1e7) and the haircut factor at most
+    // `BPS_DENOMINATOR` (1e4), so that product stays below `i128::MAX / 1_000`. There is no input
+    // for a `should_panic` test; `largest_non_overflowing_inputs_succeed` runs the worst case.
+
+    #[test]
+    #[should_panic(expected = "collateral_value: overflow")]
+    fn collateral_value_units_times_price_overflow_panics() {
+        collateral_value(i128::MAX / 2, 3, 0);
+    }
+
+    /// One unit past the limit in `largest_non_overflowing_inputs_succeed`. A 100% haircut would
+    /// make the position worth nothing, but does not avoid the overflow.
+    #[test]
+    #[should_panic(expected = "collateral_value: overflow")]
+    fn collateral_value_one_past_the_limit_panics_even_at_full_haircut() {
+        collateral_value(i128::MAX / PRICE_SCALE + 1, PRICE_SCALE, 10_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "ltv_bps: overflow")]
+    fn ltv_bps_debt_overflow_panics() {
+        ltv_bps(i128::MAX / 100, 1);
+    }
+
+    #[test]
+    fn largest_non_overflowing_inputs_succeed() {
+        // The product is exactly i128::MAX, so `gross` is the largest it can be, and a zero haircut
+        // gives the second multiply its largest factor.
+        let max_gross = i128::MAX / PRICE_SCALE;
+        assert_eq!(collateral_value(i128::MAX, 1, 0), max_gross);
+
+        // The most units that can be valued at $1.00.
+        assert_eq!(collateral_value(max_gross, PRICE_SCALE, 0), max_gross);
+
+        // The largest debt `ltv_bps` can scale to basis points.
+        let max_debt = i128::MAX / BPS_DENOMINATOR;
+        assert_eq!(ltv_bps(max_debt, max_debt), 10_000);
+    }
+
     // --- property tests (issue #87) -----------------------------------------------------------
 
     use proptest::prelude::*;
