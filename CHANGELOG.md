@@ -6,6 +6,9 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- Webhook deliveries can carry one `v1` signature per secret, so a signing secret can be rotated without dropping any:
+  `signWebhook` takes a list of secrets and `verifyWebhook` accepts any matching `v1` (#876). The route that starts a
+  rotation is not included. Needs database migration `0018`.
 - Operator runbooks in `docs/runbooks/` for low operator balance, reconciliation break, indexer lag and key
   rotation, a `price_degraded` section in the halt runbook, and an index by alert name (#774). `contracts/README.md`
   now queues the NAV key change when rotating the publisher; the step it gave before is rejected by the contract.
