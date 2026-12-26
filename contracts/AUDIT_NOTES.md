@@ -341,6 +341,10 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
 - `pledge` requires the line's own borrower and collateral asset, and refuses to take units in a
   different custody mode than the position already holds (`release` moves tokens or not according to
   the mode recorded on the position, so flipping it under live units would strand them).
+- `pledge` also requires `CreditLine::status_of` to be `Open` (#823), so a `Liquidating` or `Closed`
+  line gains no collateral. `release` has no status check: `CreditLine::close` can leave units in the
+  vault, and the borrower must be able to take them back. `record_lien` has none either, so units
+  pledged while the line was `Open` can still be confirmed by the gateway after it stops being so.
 - `release` cross-calls `CreditLine::debt_of` and `borrower_of`; it only cross-calls `CreditLine::ltv_after` when the line still owes something — with zero debt there is no price or LTV check, so a degraded or halted price cannot trap collateral (#182). Ownership is checked there. `ltv_after` values the units that would remain with CreditLine's own haircut, thresholds, PriceGuard and debt (fees included), and the release needs an `Ok` price and a `Healthy` result. The vault keeps no copy of those parameters, so a release it allows is never one the next `poke` calls unhealthy (#180).
 - `liquidate` has no LTV check by design: it is the liquidation path, keeper-gated. Its safety
   depends on `CreditLine::liquidate` having confirmed the breach first, enforced off-chain by the

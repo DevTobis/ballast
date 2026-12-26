@@ -514,3 +514,90 @@ fn test_release_check_uses_credit_line_risk_config() {
         900 * PRICE_SCALE
     );
 }
+
+/// Opens a line with a 1,000-unit pledge, leaving the borrower 10 more units to pledge.
+fn open_line_with_collateral(h: &TestHarness) -> u64 {
+    let line_id = h.credit_line.open(
+        &h.lender,
+        &h.borrower,
+        &h.rwa_id,
+        &(5_000 * PRICE_SCALE),
+        &0,
+        &0,
+        &86_400,
+        &BytesN::from_array(&h.env, &[3u8; 32]),
+    );
+    h.rwa.mint(&h.borrower, &(1_010 * PRICE_SCALE));
+    h.pledge_vault
+        .pledge(&h.borrower, &line_id, &h.rwa_id, &(1_000 * PRICE_SCALE));
+    line_id
+}
+
+/// Tries to pledge the borrower's spare 10 units and checks that nothing changed.
+fn assert_pledge_refused(h: &TestHarness, line_id: u64) {
+    let units_before = h.pledge_vault.position_units(&line_id, &h.rwa_id);
+    assert!(h
+        .pledge_vault
+        .try_pledge(&h.borrower, &line_id, &h.rwa_id, &(10 * PRICE_SCALE))
+        .is_err());
+    assert_eq!(h.rwa.balance(&h.borrower), 10 * PRICE_SCALE);
+    assert_eq!(
+        h.pledge_vault.position_units(&line_id, &h.rwa_id),
+        units_before
+    );
+    assert_eq!(h.credit_line.line(&line_id).pledged_units, units_before);
+}
+
+/// #823: against the real CreditLine, a line takes no new collateral once it is `Liquidating`, nor
+/// after `close_liquidated`.
+#[test]
+fn test_pledge_refused_while_liquidating_and_after_close_liquidated() {
+    let h = setup_harness();
+    let line_id = open_line_with_collateral(&h);
+    h.usdc.mint(&h.lender, &(900 * PRICE_SCALE));
+    h.credit_line
+        .fund(&h.lender, &line_id, &(900 * PRICE_SCALE));
+    h.credit_line.draw(
+        &h.borrower,
+        &line_id,
+        &(900 * PRICE_SCALE),
+        &Address::generate(&h.env),
+    );
+    h.price_guard
+        .set_price(&((95 * PRICE_SCALE) / 100), &PriceStatus::Ok);
+    h.credit_line.poke(&line_id);
+    let seq = h.env.ledger().sequence();
+    h.env.ledger().set_sequence_number(seq + 1);
+    h.credit_line
+        .liquidate(&h.keeper, &line_id, &LiquidationRoute::Transfer);
+    assert_eq!(h.credit_line.status_of(&line_id), LineStatus::Liquidating);
+    assert_pledge_refused(&h, line_id);
+
+    h.pledge_vault.liquidate(
+        &h.keeper,
+        &line_id,
+        &h.rwa_id,
+        &(1_000 * PRICE_SCALE),
+        &h.lender,
+    );
+    h.credit_line.close_liquidated(&h.lender, &line_id);
+    assert_eq!(h.credit_line.status_of(&line_id), LineStatus::Closed);
+    assert_pledge_refused(&h, line_id);
+}
+
+/// #823: `CreditLine::close` does not wait for the collateral to leave, so `release` has to keep
+/// working on the `Closed` line while `pledge` is refused.
+#[test]
+fn test_closed_line_refuses_pledge_but_releases_leftover_collateral() {
+    let h = setup_harness();
+    let line_id = open_line_with_collateral(&h);
+    h.credit_line.close(&h.borrower, &line_id);
+    assert_eq!(h.credit_line.status_of(&line_id), LineStatus::Closed);
+    assert_pledge_refused(&h, line_id);
+
+    h.pledge_vault
+        .release(&h.borrower, &line_id, &h.rwa_id, &(1_000 * PRICE_SCALE));
+    assert_eq!(h.rwa.balance(&h.borrower), 1_010 * PRICE_SCALE);
+    assert_eq!(h.pledge_vault.position_units(&line_id, &h.rwa_id), 0);
+    assert_eq!(h.credit_line.line(&line_id).pledged_units, 0);
+}
