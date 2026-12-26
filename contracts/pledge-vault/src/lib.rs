@@ -29,7 +29,7 @@
 //! exactly the haircut, thresholds, price and debt that `poke`, `draw` and `liquidate` use, and every
 //! change to a position is reported back through `CreditLine::sync_from_vault` in the same
 //! transaction, so the line never counts collateral the vault has already let go of. `pledge` also
-//! requires the line's own borrower and collateral asset.
+//! requires the line's own borrower and collateral asset, and that the line is still `Open` (#823).
 //! `CreditLine::liquidate` (in the sibling `credit-line` crate) is the PRD's designated
 //! liquidation entry point; that crate is deliberately decoupled from this one (no Cargo
 //! dependency either way) and in this pass does not itself cross-call `PledgeVault::liquidate` —
@@ -280,6 +280,9 @@ impl PledgeVault {
     /// The mode comes from the asset's `configure_asset` record, not a caller-supplied argument
     /// (PRD §8's `pledge` signature takes no mode — custody mode is a property of the asset, not
     /// a per-call choice).
+    ///
+    /// The line must be `Open` (#823). `release` has no such check, so collateral left on a
+    /// `Closed` line can still be recovered.
     pub fn pledge(env: Env, borrower: Address, line: u64, asset: Address, units: i128) {
         borrower.require_auth();
         ttl::extend_instance(&env);
@@ -299,6 +302,13 @@ impl PledgeVault {
             asset,
             credit_line.asset_of(&line),
             "pledge-vault: not this line's collateral asset"
+        );
+        // A `Liquidating` line's seized units are already frozen in its `LiquidationRecord`, and a
+        // `Closed` line needs no collateral; new units would only put the position out of step.
+        assert_eq!(
+            credit_line.status_of(&line),
+            LineStatus::Open,
+            "pledge-vault: line is not open"
         );
 
         let mut position = read_position(&env, line, &asset);
@@ -846,6 +856,7 @@ mod test {
         credit_line.set_debt(&debt);
         credit_line.set_borrower(&borrower);
         credit_line.set_asset(&token_id);
+        credit_line.set_status(&LineStatus::Open);
 
         Harness {
             env,
@@ -1327,6 +1338,60 @@ mod test {
         h.credit_line.set_asset(&Address::generate(&h.env));
         h.token.mint(&h.borrower, &(10 * PRICE_SCALE));
         h.vault.pledge(&h.borrower, &1, &h.asset, &(10 * PRICE_SCALE));
+    }
+
+    // ── #823: only an Open line takes new collateral ────────────────────────
+
+    #[test]
+    #[should_panic(expected = "pledge-vault: line is not open")]
+    fn pledge_to_a_liquidating_line_panics() {
+        let h = setup(500, 0, PRICE_SCALE);
+        h.token.mint(&h.borrower, &(10 * PRICE_SCALE));
+        h.credit_line.set_status(&LineStatus::Liquidating);
+        h.vault.pledge(&h.borrower, &1, &h.asset, &(10 * PRICE_SCALE));
+    }
+
+    #[test]
+    #[should_panic(expected = "pledge-vault: line is not open")]
+    fn pledge_to_a_closed_line_panics() {
+        let h = setup(500, 0, PRICE_SCALE);
+        h.token.mint(&h.borrower, &(10 * PRICE_SCALE));
+        h.credit_line.set_status(&LineStatus::Closed);
+        h.vault.pledge(&h.borrower, &1, &h.asset, &(10 * PRICE_SCALE));
+    }
+
+    /// Lien modes move no tokens, so the status check is all that stops the pending units.
+    #[test]
+    fn lien_mode_pledge_to_a_line_that_is_not_open_records_nothing() {
+        let h = setup(500, 0, PRICE_SCALE);
+        h.vault.configure_asset(
+            &h.admin,
+            &h.asset,
+            &h.credit_line.address,
+            &CustodyMode::IssuerLien,
+        );
+        for status in [LineStatus::Liquidating, LineStatus::Closed] {
+            h.credit_line.set_status(&status);
+            assert!(h
+                .vault
+                .try_pledge(&h.borrower, &1, &h.asset, &(10 * PRICE_SCALE))
+                .is_err());
+            assert_eq!(h.vault.position(&1, &h.asset).pending_lien_units, 0);
+        }
+    }
+
+    #[test]
+    fn release_on_a_closed_line_with_no_debt_works() {
+        let h = setup(500, 0, PRICE_SCALE);
+        h.token.mint(&h.borrower, &(10 * PRICE_SCALE));
+        h.vault.pledge(&h.borrower, &1, &h.asset, &(10 * PRICE_SCALE));
+        h.credit_line.set_status(&LineStatus::Closed);
+
+        h.vault.release(&h.borrower, &1, &h.asset, &(10 * PRICE_SCALE));
+
+        assert_eq!(h.token.balance(&h.borrower), 10 * PRICE_SCALE);
+        assert_eq!(h.vault.position_units(&1, &h.asset), 0);
+        assert_eq!(h.credit_line.synced_units(), 0);
     }
 
     // ── #185: pledge's error paths ──────────────────────────────────────────

@@ -42,6 +42,8 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   being in `deploy/.env.prod.example`, and `caddy validate` on `deploy/Caddyfile`. Dummy values only (#772).
 
 ### Changed
+- `PledgeVault::pledge` now refuses a line that is `Liquidating` or `Closed` (#823). It calls
+  `CreditLine::status_of`, so the vault needs a CreditLine deployment that has that getter. `release` is unchanged.
 - `PriceGuard::configure_asset` and `queue_config` now refuse `band_bps` or `daily_move_band_bps` outside
   1 to 10,000 and `max_staleness_s` outside 60 seconds to 7 days (#797). The deploy scripts' defaults are in range.
 - **Production images (#767):** the service image holds one service's compiled output and production
