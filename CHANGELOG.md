@@ -38,6 +38,8 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   being in `deploy/.env.prod.example`, and `caddy validate` on `deploy/Caddyfile`. Dummy values only (#772).
 
 ### Changed
+- `PriceGuard::configure_asset` and `queue_config` now refuse `band_bps` or `daily_move_band_bps` outside
+  1 to 10,000 and `max_staleness_s` outside 60 seconds to 7 days (#797). The deploy scripts' defaults are in range.
 - **Production images (#767):** the service image holds one service's compiled output and production
   dependencies, and runs `node` under `tini` with a `HEALTHCHECK` on the HTTP services. `SERVICE` is now a
   build argument (`--build-arg SERVICE=keeper`), not a runtime variable. Migrations, seeds and operator
