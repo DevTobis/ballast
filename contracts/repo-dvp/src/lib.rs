@@ -87,9 +87,31 @@
 //! to the cash lender (capped at what is pledged), and returns any surplus units to the borrower.
 //! If collateral value is less than `total_due`, the lender takes all units and bears the shortfall.
 //!
-//! **Skeleton simplification (yield during repo):** PRD §5 Phase 3 "Yield during repo" (passing
-//! manufactured payments on the pledged RWA back to the original owner during the term) is not
-//! implemented. Documented gap, not attempted in this pass.
+//! **Yield during the repo (PRD §5 Phase 3 "Yield during repo", #833):** a
+//! `YieldType::Distributing` asset pays its holders in new units, and during the term the holder
+//! is this contract. Those units belong to the cash borrowers of the trades that were open when
+//! they arrived, in proportion to the units each has pledged:
+//!
+//! - The contract tracks, per asset, the units pledged across settled trades and the other units it
+//!   has already accounted for (`YieldPool`). Any balance above the two is yield that has just
+//!   arrived. It raises a cumulative yield-per-unit index, and each trade earns its units times the
+//!   growth of that index since it was last touched.
+//! - Every call that changes pledged units first brings the index up to date, so a trade never earns
+//!   on units it had not pledged yet, and never loses what it earned on units it gives up.
+//! - `claim_yield` is permissionless and pays only the trade's cash borrower, during the term or
+//!   after the trade closed. `unwind` and the default paths record what is owed but do not send it:
+//!   a borrower who cannot receive the asset must not be able to block a default.
+//! - On a default the borrower keeps the yield that arrived before it, even if the lender ends up
+//!   short. Yield is not collateral: it is not in the margin value, and the lender's claim is on the
+//!   pledged units only. What arrives after the default on units already sent to the lender is the
+//!   lender's own, paid to its wallet by the issuer.
+//! - Yield is credited when it arrives, not by the issuer's record date, and only when it is paid in
+//!   the pledged asset itself. A distribution in another token is not passed through.
+//! - Units that arrive while no trade in the asset is open have no owner here. They are set aside
+//!   and never credited to a later trade.
+//!
+//! Accumulating assets raise their price instead of paying units, so their balance never moves on
+//! its own and nothing is ever credited; no per-asset setting is needed to tell the two apart.
 //!
 //! **Storage lifetime:** an entry that is written and never extended lives only for the
 //! network's minimum persistent TTL, which is 120,960 ledgers (about 7 days) on testnet and
@@ -124,6 +146,7 @@
 //! | `topup` | `(Symbol("topup"), id: u64)` | `(units: i128, cured: bool)` | `top_up` | Published when the borrower adds collateral to top up a trade. |
 //! | `default` | `(Symbol("default"), id: u64)` | `(lender_units: i128, borrower_units: i128)` | `default_close` | Published when an uncured margin call is defaulted by the keeper. |
 //! | `mat_def` | `(Symbol("mat_def"), id: u64)` | `(lender_units: i128, borrower_units: i128)` | `default_at_maturity` | Published when an unpaid trade past maturity grace is defaulted. |
+//! | `yield` | `(Symbol("yield"), id: u64)` | `(cash_borrower: Address, units: i128)` | `claim_yield` | Published when yield earned on a trade's pledged units is paid to its cash borrower. |
 
 use ballast_common::{
     access::{self, Roles},
@@ -164,6 +187,8 @@ const TRADE_TTL_MARGIN_LEDGERS: u32 = 2 * ALLOWANCE_EXPIRY_BUCKET_LEDGERS;
 
 const SECONDS_PER_YEAR: i128 = 365 * 24 * 60 * 60;
 const BPS_DENOMINATOR: i128 = 10_000;
+/// Fixed-point scale of [`YieldPool::index`].
+const YIELD_INDEX_SCALE: i128 = 1_000_000_000_000;
 
 #[contractclient(name = "PriceGuardClient")]
 pub trait PriceGuardInterface {
@@ -275,6 +300,24 @@ pub struct RepoTrade {
     pub pending_margin_call: bool,
     pub margin_call_amount: i128,
     pub cure_deadline: Option<u64>,
+    /// The asset's yield index when this trade's yield was last brought up to date.
+    pub yield_index: i128,
+    /// Yield owed to the cash borrower as of `yield_index` and not yet claimed, in units of
+    /// `asset`. `accrued_yield` adds what has arrived since.
+    pub yield_accrued: i128,
+}
+
+/// How this contract's balance of one asset divides between pledges and yield (see the module docs).
+#[contracttype]
+#[derive(Clone, Debug)]
+struct YieldPool {
+    /// Units pledged across the asset's settled trades.
+    pledged_units: i128,
+    /// Units already accounted for that are not a pledge: yield credited to trades and not yet
+    /// claimed, its rounding dust, and anything that arrived while no trade was open.
+    reserved: i128,
+    /// Cumulative yield per pledged unit, scaled by [`YIELD_INDEX_SCALE`]. Never decreases.
+    index: i128,
 }
 
 /// A read-only margin snapshot of a settled trade, so a keeper can tell whether a transaction is
@@ -331,6 +374,8 @@ enum DataKey {
     PendingAssetConfig(u64),
 
     LatestProposal(Address),
+
+    YieldPool(Address),
 }
 
 /// The cure window a margin call opens with: the admin's setting, else the 24h default.
@@ -621,6 +666,72 @@ fn accrue_interest(cash_amount: i128, rate_bps: u32, elapsed_seconds: u64) -> i1
         .expect("repo-dvp: overflow accruing interest (term)")
         / SECONDS_PER_YEAR
         / BPS_DENOMINATOR
+}
+
+/// The asset's yield pool with everything that has reached this contract's balance credited. Writes
+/// nothing.
+///
+/// This runs inside `unwind` and both default paths, so nothing about the balance may make it
+/// panic: a shortfall (an issuer clawback) credits nothing, and a surplus too large for the index
+/// arithmetic is left uncredited.
+fn synced_yield_pool(env: &Env, asset: &Address) -> YieldPool {
+    let mut pool = env
+        .storage()
+        .instance()
+        .get(&DataKey::YieldPool(asset.clone()))
+        .unwrap_or(YieldPool {
+            pledged_units: 0,
+            reserved: 0,
+            index: 0,
+        });
+    let balance = token::Client::new(env, asset).balance(&env.current_contract_address());
+    let arrived = balance - pool.pledged_units - pool.reserved;
+    if arrived <= 0 {
+        return pool;
+    }
+    if pool.pledged_units == 0 {
+        pool.reserved += arrived;
+        return pool;
+    }
+    let index = arrived
+        .checked_mul(YIELD_INDEX_SCALE)
+        .and_then(|scaled| pool.index.checked_add(scaled / pool.pledged_units));
+    if let Some(index) = index {
+        pool.index = index;
+        pool.reserved += arrived;
+    }
+    pool
+}
+
+/// Yield owed on `trade` as of `pool`. Only a settled trade has units in the pool, so any other
+/// keeps the figure it closed with. Rounds down, so the trades together never earn more than
+/// arrived; saturating for the reason given on [`synced_yield_pool`].
+fn yield_owed(pool: &YieldPool, trade: &RepoTrade) -> i128 {
+    if trade.status != RepoStatus::Settled {
+        return trade.yield_accrued;
+    }
+    let growth = pool.index - trade.yield_index;
+    trade
+        .yield_accrued
+        .saturating_add(trade.units.saturating_mul(growth) / YIELD_INDEX_SCALE)
+}
+
+/// Brings `trade`'s yield up to date at its current units, then changes the asset's pledged total by
+/// `units_change`. Must run before the matching token transfer and before `trade.units` or
+/// `trade.status` change; otherwise the moving pledge itself would look like yield. The caller
+/// writes the trade.
+fn checkpoint_yield(env: &Env, trade: &mut RepoTrade, units_change: i128) {
+    let mut pool = synced_yield_pool(env, &trade.asset);
+    trade.yield_accrued = yield_owed(&pool, trade);
+    trade.yield_index = pool.index;
+    pool.pledged_units += units_change;
+    write_yield_pool(env, &trade.asset, &pool);
+}
+
+fn write_yield_pool(env: &Env, asset: &Address, pool: &YieldPool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::YieldPool(asset.clone()), pool);
 }
 
 /// Clears an open margin call (the borrower cured it, by price recovery or by topping up).
@@ -1098,6 +1209,8 @@ impl RepoDvp {
             pending_margin_call: false,
             margin_call_amount: 0,
             cure_deadline: None,
+            yield_index: 0,
+            yield_accrued: 0,
         };
         write_trade(&env, &trade);
         env.events().publish(
@@ -1200,6 +1313,8 @@ impl RepoDvp {
             panic!("repo-dvp: price is not Ok, refusing to settle");
         }
 
+        let units = trade.units;
+        checkpoint_yield(&env, &mut trade, units);
         let asset_client = token::Client::new(&env, &trade.asset);
         asset_client.transfer(
             &cash_borrower,
@@ -1301,6 +1416,8 @@ impl RepoDvp {
             );
         }
 
+        let units = trade.units;
+        checkpoint_yield(&env, &mut trade, -units);
         let asset_client = token::Client::new(&env, &trade.asset);
         asset_client.transfer(
             &env.current_contract_address(),
@@ -1400,6 +1517,7 @@ impl RepoDvp {
             "repo-dvp: only the cash borrower can top up"
         );
 
+        checkpoint_yield(&env, &mut trade, extra_units);
         token::Client::new(&env, &trade.asset).transfer(
             &cash_borrower,
             to_muxed(&env.current_contract_address()),
@@ -1471,6 +1589,7 @@ impl RepoDvp {
             "repo-dvp: post-release LTV exceeds warning threshold"
         );
 
+        checkpoint_yield(&env, &mut trade, -units);
         trade.units = after.units;
         write_trade(&env, &trade);
         token::Client::new(&env, &trade.asset).transfer(
@@ -1529,6 +1648,8 @@ impl RepoDvp {
         let lender_units = owed_units.min(trade.units);
         let borrower_units = trade.units - lender_units;
 
+        let units = trade.units;
+        checkpoint_yield(&env, &mut trade, -units);
         let asset_client = token::Client::new(&env, &trade.asset);
         asset_client.transfer(
             &env.current_contract_address(),
@@ -1605,6 +1726,8 @@ impl RepoDvp {
         let lender_units = owed_units.min(trade.units);
         let borrower_units = trade.units - lender_units;
 
+        let units = trade.units;
+        checkpoint_yield(&env, &mut trade, -units);
         let asset_client = token::Client::new(&env, &trade.asset);
         asset_client.transfer(
             &env.current_contract_address(),
@@ -1628,6 +1751,49 @@ impl RepoDvp {
 
         env.events()
             .publish((symbol_short!("mat_def"), id), (lender_units, borrower_units));
+    }
+
+    /// Pays the yield earned on a trade's pledged units to its cash borrower and returns the units
+    /// paid (#833; see the module docs). Callable by anyone, because the borrower is the only
+    /// possible recipient. Works during the term and after the trade was unwound or defaulted, while
+    /// `Repos` is paused and while a margin call is open: yield is not collateral, so paying it out
+    /// changes no position's margin.
+    pub fn claim_yield(env: Env, id: u64) -> i128 {
+        ttl::extend_instance(&env);
+        let mut trade = read_trade(&env, id);
+        checkpoint_yield(&env, &mut trade, 0);
+
+        // Never pay yield out of pledged units. The two only compete after an issuer clawback;
+        // the unpaid part stays owed.
+        let mut pool = synced_yield_pool(&env, &trade.asset);
+        let asset_client = token::Client::new(&env, &trade.asset);
+        let not_pledged =
+            asset_client.balance(&env.current_contract_address()) - pool.pledged_units;
+        let units = trade.yield_accrued.min(not_pledged);
+        assert!(units > 0, "repo-dvp: no yield to claim");
+
+        pool.reserved -= units;
+        write_yield_pool(&env, &trade.asset, &pool);
+        trade.yield_accrued -= units;
+        write_trade(&env, &trade);
+        asset_client.transfer(
+            &env.current_contract_address(),
+            to_muxed(&trade.cash_borrower),
+            &units,
+        );
+        env.events().publish(
+            (symbol_short!("yield"), id),
+            (trade.cash_borrower.clone(), units),
+        );
+        units
+    }
+
+    /// Pure read: the yield owed to the trade's cash borrower right now, including what has arrived
+    /// since the trade was last written.
+    pub fn accrued_yield(env: Env, id: u64) -> i128 {
+        ttl::extend_instance(&env);
+        let trade = read_trade(&env, id);
+        yield_owed(&synced_yield_pool(&env, &trade.asset), &trade)
     }
 
     /// Pure read: where the trade's margin stands right now. Changes nothing.

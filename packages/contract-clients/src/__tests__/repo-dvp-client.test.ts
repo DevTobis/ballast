@@ -49,6 +49,10 @@ describe("RepoDvpClient", () => {
     expect((await client.cancelProposal(source, 1n)).length).toBeGreaterThan(0);
   });
 
+  it("claimYield() returns non-empty unsigned XDR", async () => {
+    expect((await client.claimYield(source, 1n)).length).toBeGreaterThan(0);
+  });
+
   it("defaultClose() returns non-empty unsigned XDR", async () => {
     expect((await client.defaultClose(source, 1n)).length).toBeGreaterThan(0);
   });

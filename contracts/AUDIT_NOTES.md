@@ -465,7 +465,29 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
     while the guard is `Degraded` or `Halted` an expired cure window or a matured, unpaid trade
     stays open and the lender carries the price risk until `risk` clears the halt
     (`confirm_halt_cleared`) or the sources recover. Tests for these refusals are tracked in #237.
-- Yield on the pledged RWA during the term is not passed through.
+- **Yield on the pledged RWA goes to the cash borrower (#833).** Units a distributing asset pays on
+  the escrow are found as balance above the pledged units and the yield already accounted for
+  (`YieldPool`), shared pro rata through a yield-per-unit index, and paid by `claim_yield`, which is
+  permissionless and pays only the trade's cash borrower. What to check, and what follows:
+  - **The accounting depends on order.** `checkpoint_yield` must run before every transfer that moves
+    a pledge (`accept_and_settle`, `top_up`, `release_excess`, `unwind`, `default_close`,
+    `default_at_maturity`). A new path that moves the RWA without it would turn a pledge into yield,
+    or the reverse.
+  - **Yield cannot block a close.** `unwind` and both default paths only record it. They do read the
+    token's `balance`, and a balance below the pledge (an issuer clawback) or too large for the index
+    credits nothing instead of panicking. `claim_yield` pays only from what is held above the pledged
+    units, so it cannot spend another trade's collateral.
+  - **On a default the borrower keeps the yield that arrived before it**, even when the lender bears a
+    shortfall. Yield is not in the margin value either, so claiming during an open margin call changes
+    no LTV.
+  - **Credited on arrival, not by record date**, and only when paid in the pledged asset. Trades open
+    when a distribution lands share it, including any opened after the issuer's record date. A payout
+    in another token stays in the contract.
+  - **Units that arrive while no trade in the asset is open stay in the contract**, as does rounding
+    dust. There is no sweep: an admin path to move the RWA out would break invariant 6. Anyone can
+    send units to the contract; that only gives them to the borrowers.
+  - The contract does not read `YieldType`. An accumulating asset's balance does not grow, so nothing
+    is credited for it.
 - **Asset configuration & timelock (#215).** An asset's first listing is applied immediately by the
   admin. Once configured, a change that could loosen risk (a new `price_guard`, a lower haircut, any
   higher threshold, or a higher `max_cash_per_trade` / `max_term_seconds`) is refused by

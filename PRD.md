@@ -73,7 +73,7 @@ the code does.
 | Fail path | Diverged | `default_close` (uncured margin call) and `default_at_maturity` give the lender RWA worth the amount owed at the guarded price with no haircut, and return the surplus units to the borrower. The lender bears any shortfall. The PRD says the lender keeps all the RWA. The module doc at the top of the file describes both paths | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
 | Legal wrapper | Built | `propose` stores a 32-byte `agreement_hash` | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
 | Matching | Diverged | The lender proposes terms and the borrower accepts, in the console's repo page. There is no RFQ step or quote request | [`RepoView`](apps/console/src/pages/RepoView.tsx) |
-| Yield during repo | Not started | Manufactured payments are not implemented; the contract's module doc lists it as a gap | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
+| Yield during repo | Partial | Yield paid in units of the pledged RWA is credited to the open trades pro rata, and `claim_yield` pays it to the cash borrower. Yield paid in another token is not passed through | [`repo-dvp`](contracts/repo-dvp/src/lib.rs) |
 | "Done when": 3 counterparties, $10M notional | Not started | Not measured; testnet only | – |
 
 ### Architecture (§6)
