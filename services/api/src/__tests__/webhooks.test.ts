@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { schema, type Database } from "@ballast/db";
 import type { ApiConfig } from "../config.js";
@@ -117,6 +118,38 @@ describe("delivery signatures", () => {
   it("rejects a replay outside the tolerance window", () => {
     const header = signWebhook("s3cret", 1_000_000, body);
     expect(verifyWebhook("s3cret", header, body, 1_000_000 + SIGNATURE_TOLERANCE_S + 1)).toBe(false);
+  });
+
+  it("leaves the single-secret header unchanged", () => {
+    const mac = createHmac("sha256", "s3cret").update(`1000000.${body}`).digest("hex");
+    expect(signWebhook("s3cret", 1_000_000, body)).toBe(`t=1000000,v1=${mac}`);
+    expect(signWebhook(["s3cret"], 1_000_000, body)).toBe(`t=1000000,v1=${mac}`);
+  });
+
+  it("emits one v1 per secret, in the order given, and refuses an empty list", () => {
+    const v1 = (secret: string) => signWebhook(secret, 1_000_000, body).split(",")[1];
+    expect(signWebhook(["new", "old"], 1_000_000, body)).toBe(`t=1000000,${v1("new")},${v1("old")}`);
+    expect(() => signWebhook([], 1_000_000, body)).toThrow(/at least one secret/);
+  });
+
+  it("accepts either secret of a rotation, in any position, and rejects others", () => {
+    for (const secrets of [["new", "old"], ["old", "new"]]) {
+      const header = signWebhook(secrets, 1_000_000, body);
+      expect(verifyWebhook("new", header, body, 1_000_010)).toBe(true);
+      expect(verifyWebhook("old", header, body, 1_000_010)).toBe(true);
+      expect(verifyWebhook("other", header, body, 1_000_010)).toBe(false);
+      expect(verifyWebhook("old", header, body + " ", 1_000_010)).toBe(false);
+      expect(verifyWebhook("old", header, body, 1_000_000 + SIGNATURE_TOLERANCE_S + 1)).toBe(false);
+    }
+  });
+
+  it("skips a malformed v1 but rejects a header with no v1, no t or two t values", () => {
+    const [t, v1] = signWebhook("s3cret", 1_000_000, body).split(",");
+    const verify = (header: string) => verifyWebhook("s3cret", header, body, 1_000_010);
+    expect(verify(`${t},v1=zz,${v1}`)).toBe(true);
+    for (const header of ["", t, v1, `${t},v1=`, `${t},t=1000005,${v1}`, `t=1000005,${t},${v1}`]) {
+      expect(verify(header)).toBe(false);
+    }
   });
 });
 
@@ -379,6 +412,25 @@ describe("deliverDue", () => {
     expect(headers["x-ballast-event"]).toBe("margin.state_changed");
     expect(verifyWebhook(secret, headers["x-ballast-signature"], init.body as string, Math.floor(now.getTime() / 1000))).toBe(true);
     expect(updates[0].set).toMatchObject({ status: "delivered", attempts: 1 });
+  });
+
+  it.each([
+    ["with both secrets until the previous one expires", 1, true],
+    ["with only the current secret once the previous one has expired", 0, false],
+  ])("signs %s", async (_label, msLeft, previousVerifies) => {
+    const { db } = setup(delivery(), subscription({
+      previousSecretCiphertext: encryptSecret("whsec-old", KEY), previousSecretExpiresAt: new Date(now.getTime() + msLeft),
+    }));
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 200 })) as unknown as typeof fetch;
+
+    await deliverDue(db, { now, secretKey: KEY, fetchImpl, resolve: PUBLIC_RESOLVE });
+
+    const [, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [URL, RequestInit];
+    const header = (init.headers as Record<string, string>)["x-ballast-signature"];
+    const nowS = now.getTime() / 1000;
+    expect(header.match(/v1=/g)).toHaveLength(previousVerifies ? 2 : 1);
+    expect(verifyWebhook(secret, header, init.body as string, nowS)).toBe(true);
+    expect(verifyWebhook("whsec-old", header, init.body as string, nowS)).toBe(previousVerifies);
   });
 
   it("records WEBHOOK_SECRET_KEY as the failure when the delivery key is malformed", async () => {

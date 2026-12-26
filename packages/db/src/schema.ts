@@ -511,7 +511,9 @@ export const apiKeyNonce = pgTable(
 // --- Webhooks (outbox) ---
 
 /** A party's registered webhook endpoint. `secretCiphertext` is the signing secret, encrypted
- * with the API's WEBHOOK_SECRET_KEY; it is shown to the party once, at creation. */
+ * with the API's WEBHOOK_SECRET_KEY; it is shown to the party once, at creation. After a rotation
+ * `previousSecretCiphertext` holds the replaced secret, encrypted the same way, and deliveries are
+ * signed with it too until `previousSecretExpiresAt`. Both are null when no rotation is under way. */
 export const webhookSubscription = pgTable("webhook_subscription", {
   id: uuid("id").primaryKey().defaultRandom(),
   partyId: uuid("party_id")
@@ -520,6 +522,8 @@ export const webhookSubscription = pgTable("webhook_subscription", {
   url: text("url").notNull(),
   events: jsonb("events").notNull(),
   secretCiphertext: text("secret_ciphertext").notNull(),
+  previousSecretCiphertext: text("previous_secret_ciphertext"),
+  previousSecretExpiresAt: timestamp("previous_secret_expires_at", { withTimezone: true }),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
