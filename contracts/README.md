@@ -46,7 +46,7 @@ A contract fails with `assert!` or `panic!` and a message that starts with the c
 
 ### Events
 
-Events are published with `env.events().publish((Symbol, key), payload)` as a positional tuple, not with `#[contractevent]`, which soroban-sdk now prefers. Moving would change the on-chain encoding, so it has to ship with the indexer and ledger readers and a redeploy. [`EVENTS.md`](EVENTS.md) lists every event and says why, and each crate's `lib.rs` carries `#![allow(deprecated)]` for it.
+Events are published with `env.events().publish((Symbol, key), payload)` as a positional tuple, not with `#[contractevent]`, which soroban-sdk now prefers. Moving would change the on-chain encoding, so it has to ship with the indexer and ledger readers and a redeploy. [`EVENTS.md`](EVENTS.md) lists every event and says why, and the workspace lint policy in [`Cargo.toml`](Cargo.toml) allows `deprecated` for it.
 
 ## Differences from PRD section 8
 

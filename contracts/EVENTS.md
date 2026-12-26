@@ -33,8 +33,8 @@ a row in this file, and a note in [`../CHANGELOG.md`](../CHANGELOG.md).
 ### The `#[contractevent]` migration
 
 Every contract here publishes with `env.events().publish`, which soroban-sdk deprecates in favour
-of `#[contractevent]`. Each crate silences the warning with `#![allow(deprecated)]`, and the
-`lib.rs` headers explain why:
+of `#[contractevent]`. The workspace lint policy in [`Cargo.toml`](Cargo.toml) silences the
+warning for every crate and explains why:
 
 > Moving over changes how events are encoded on-chain, so it has to be done together with the
 > off-chain readers (services/indexer, services/ledger) and a redeploy.
