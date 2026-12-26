@@ -258,8 +258,8 @@ describe("API-key requests through the server", () => {
     else expect(res.headers["x-api-key-expires-at"]).toBe(warns ? expiresAt.toISOString() : undefined);
   });
 
-  it("stores and lists the expiry when expiresInDays is given, and none otherwise", async () => {
-    const { db } = keyDb(null);
+  it("stores, audits and lists the expiry when expiresInDays is given, and none otherwise", async () => {
+    const { db, audit } = keyDb(null);
     const app = buildServer({ config, db, contracts: {} as ContractClients });
     const create = (payload: Record<string, unknown>) =>
       app.inject({ method: "POST", url: "/v1/api-keys", headers: session, payload });
@@ -272,6 +272,10 @@ describe("API-key requests through the server", () => {
     expect(expiry).toBeGreaterThanOrEqual(before);
     expect(expiry).toBeLessThanOrEqual(Date.now());
     expect(open.json().expiresAt).toBeNull();
+    expect(audit).toMatchObject([
+      { action: "api_key.create", payload: { keyId: dated.json().keyId, expiresAt: dated.json().expiresAt } },
+      { action: "api_key.create", payload: { keyId: open.json().keyId, expiresAt: null } },
+    ]);
 
     const listed = await app.inject({ method: "GET", url: "/v1/api-keys", headers: session });
     expect(listed.json().keys.map((k: { expiresAt: string | null }) => k.expiresAt)).toEqual([dated.json().expiresAt, null]);
