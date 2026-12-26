@@ -3144,6 +3144,8 @@ mod storage_lifetime {
                 pending_margin_call: false,
                 margin_call_amount: 0,
                 cure_deadline: None,
+                yield_index: 0,
+                yield_accrued: 0,
             };
             h.env
                 .as_contract(&h.repo, || trade_ttl_ledgers(&h.env, &trade))
@@ -4598,5 +4600,363 @@ mod admin_custody {
         );
         repo.unwind(&h.cash_lender, &id);
         assert_eq!(repo.trade(&id).status, RepoStatus::Unwound);
+    }
+}
+
+/// Yield a distributing asset pays on the escrowed units goes to the cash borrowers (#833).
+mod yield_pass_through {
+    use super::sac::setup_sac;
+    use super::*;
+    use soroban_sdk::testutils::{Events as _, IssuerFlags};
+    use soroban_sdk::{IntoVal, Val};
+
+    const UNIT: i128 = PRICE_SCALE;
+    const TERM: u64 = 10 * 24 * 3_600;
+
+    fn repo(h: &Harness) -> RepoDvpClient<'_> {
+        RepoDvpClient::new(&h.env, &h.repo)
+    }
+
+    fn rwa(h: &Harness) -> token::Client<'_> {
+        token::Client::new(&h.env, &h.rwa)
+    }
+
+    fn mint(h: &Harness, asset: &Address, to: &Address, amount: i128) {
+        token::StellarAssetClient::new(&h.env, asset).mint(to, &amount);
+    }
+
+    /// The issuer pays a distribution to the holder of the escrowed units: this contract.
+    fn distribute(h: &Harness, units: i128) {
+        mint(h, &h.rwa, &h.repo, units);
+    }
+
+    /// Settles a ten-day trade for `borrower`, who starts with no spare units.
+    fn settle_for(h: &Harness, borrower: &Address, units: i128, cash: i128) -> u64 {
+        let id = repo(h).propose(
+            &h.cash_lender,
+            borrower,
+            &h.rwa,
+            &units,
+            &cash,
+            &500,
+            &RepoKind::Term,
+            &(h.env.ledger().timestamp() + TERM),
+            &hash(h, 7),
+        );
+        mint(h, &h.rwa, borrower, units);
+        mint(h, &h.usdc, &h.cash_lender, cash);
+        repo(h).accept_and_settle(borrower, &id);
+        id
+    }
+
+    fn settle(h: &Harness, units: i128, cash: i128) -> u64 {
+        settle_for(h, &h.cash_borrower, units, cash)
+    }
+
+    fn unwind_at_maturity(h: &Harness, id: u64) {
+        let trade = repo(h).trade(&id);
+        mint(h, &h.usdc, &trade.cash_borrower, trade.cash_amount);
+        h.env.ledger().set_timestamp(trade.maturity_at);
+        repo(h).unwind(&trade.cash_borrower, &id);
+    }
+
+    #[test]
+    fn the_borrower_receives_yield_during_the_term_and_the_pledge_is_untouched() {
+        let h = setup_sac();
+        let id = settle(&h, 100 * UNIT, 50 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&id), 0);
+
+        distribute(&h, 3 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&id), 3 * UNIT);
+        assert_eq!(repo(&h).claim_yield(&id), 3 * UNIT);
+
+        assert_eq!(rwa(&h).balance(&h.cash_borrower), 3 * UNIT);
+        assert_eq!(rwa(&h).balance(&h.repo), 100 * UNIT);
+        assert_eq!(repo(&h).trade(&id).units, 100 * UNIT);
+        assert!(repo(&h).try_claim_yield(&id).is_err(), "paid twice");
+    }
+
+    #[test]
+    fn claim_yield_needs_no_signature_and_emits_the_payment() {
+        let h = setup_sac();
+        let id = settle(&h, 100 * UNIT, 50 * UNIT);
+        distribute(&h, UNIT);
+
+        h.env.set_auths(&[]);
+        repo(&h).claim_yield(&id);
+
+        let expected: (Address, soroban_sdk::Vec<Val>, Val) = (
+            h.repo.clone(),
+            (symbol_short!("yield"), id).into_val(&h.env),
+            (h.cash_borrower.clone(), UNIT).into_val(&h.env),
+        );
+        assert_eq!(
+            h.env.events().all().filter_by_contract(&h.repo),
+            soroban_sdk::vec![&h.env, expected]
+        );
+        assert_eq!(rwa(&h).balance(&h.cash_borrower), UNIT);
+    }
+
+    #[test]
+    fn open_trades_share_a_distribution_by_pledged_units() {
+        let h = setup_sac();
+        let other = Address::generate(&h.env);
+        let a = settle(&h, 100 * UNIT, 50 * UNIT);
+        let b = settle_for(&h, &other, 300 * UNIT, 50 * UNIT);
+
+        distribute(&h, 8 * UNIT);
+        repo(&h).claim_yield(&b);
+        repo(&h).claim_yield(&a);
+
+        assert_eq!(rwa(&h).balance(&h.cash_borrower), 2 * UNIT);
+        assert_eq!(rwa(&h).balance(&other), 6 * UNIT);
+        assert_eq!(rwa(&h).balance(&h.repo), 400 * UNIT);
+    }
+
+    #[test]
+    fn a_trade_settled_after_a_distribution_gets_none_of_it() {
+        let h = setup_sac();
+        let other = Address::generate(&h.env);
+        let a = settle(&h, 100 * UNIT, 50 * UNIT);
+        distribute(&h, 5 * UNIT);
+        // Nothing touched the contract between the distribution and this settlement.
+        let b = settle_for(&h, &other, 900 * UNIT, 50 * UNIT);
+
+        assert_eq!(repo(&h).accrued_yield(&a), 5 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&b), 0);
+
+        distribute(&h, 10 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&a), 6 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&b), 9 * UNIT);
+    }
+
+    #[test]
+    fn topping_up_and_releasing_only_change_the_share_of_later_yield() {
+        let h = setup_sac();
+        let other = Address::generate(&h.env);
+        let a = settle(&h, 100 * UNIT, 10 * UNIT);
+        let b = settle_for(&h, &other, 100 * UNIT, 10 * UNIT);
+
+        distribute(&h, 4 * UNIT); // 2 each
+        mint(&h, &h.rwa, &h.cash_borrower, 200 * UNIT);
+        repo(&h).top_up(&h.cash_borrower, &a, &(200 * UNIT));
+        assert_eq!(repo(&h).accrued_yield(&a), 2 * UNIT);
+
+        distribute(&h, 4 * UNIT); // 3 and 1
+        repo(&h).release_excess(&h.cash_borrower, &a, &(200 * UNIT));
+        assert_eq!(repo(&h).accrued_yield(&a), 5 * UNIT);
+
+        distribute(&h, 4 * UNIT); // 2 each
+        assert_eq!(repo(&h).accrued_yield(&a), 7 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&b), 5 * UNIT);
+    }
+
+    #[test]
+    fn yield_is_still_claimable_after_the_unwind() {
+        let h = setup_sac();
+        let id = settle(&h, 100 * UNIT, 50 * UNIT);
+        distribute(&h, 3 * UNIT);
+        unwind_at_maturity(&h, id);
+        assert_eq!(rwa(&h).balance(&h.cash_borrower), 100 * UNIT);
+
+        // What arrives once the trade is closed is not the trade's.
+        distribute(&h, 7 * UNIT);
+        assert_eq!(repo(&h).claim_yield(&id), 3 * UNIT);
+        assert_eq!(rwa(&h).balance(&h.cash_borrower), 103 * UNIT);
+        assert!(repo(&h).try_claim_yield(&id).is_err());
+    }
+
+    /// The mid-term default: the lender takes the whole pledge and is short, and the yield that
+    /// arrived before the default is still the borrower's. The other open trade is unaffected.
+    #[test]
+    fn a_default_mid_term_leaves_the_borrower_the_yield_that_arrived_before_it() {
+        let h = setup_sac();
+        let other = Address::generate(&h.env);
+        let id = settle(&h, 100 * UNIT, 90 * UNIT);
+        let healthy = settle_for(&h, &other, 300 * UNIT, 10 * UNIT);
+        distribute(&h, 8 * UNIT); // 2 and 6
+
+        set_price(&h, PRICE_SCALE / 2);
+        repo(&h).call_margin(&h.keeper, &id);
+        h.env
+            .ledger()
+            .set_timestamp(h.env.ledger().timestamp() + MARGIN_CURE_GRACE_SECONDS);
+        assert!(h.env.ledger().timestamp() < repo(&h).trade(&id).maturity_at);
+        repo(&h).default_close(&h.keeper, &id);
+
+        // The lender got the pledge and nothing else; the split ignores the yield.
+        assert_eq!(rwa(&h).balance(&h.cash_lender), 100 * UNIT);
+        assert_eq!(rwa(&h).balance(&h.cash_borrower), 0);
+
+        // Later yield belongs to the trade that is still open.
+        distribute(&h, 3 * UNIT);
+        assert_eq!(repo(&h).claim_yield(&id), 2 * UNIT);
+        assert_eq!(rwa(&h).balance(&h.cash_borrower), 2 * UNIT);
+        assert_eq!(repo(&h).claim_yield(&healthy), 9 * UNIT);
+        assert_eq!(rwa(&h).balance(&h.repo), 300 * UNIT);
+    }
+
+    #[test]
+    fn a_default_at_maturity_leaves_the_borrower_its_yield_and_surplus() {
+        let h = setup_sac();
+        let id = settle(&h, 100 * UNIT, 50 * UNIT);
+        distribute(&h, 2 * UNIT);
+        let trade = repo(&h).trade(&id);
+        h.env
+            .ledger()
+            .set_timestamp(trade.maturity_at + DEFAULT_MATURITY_GRACE_SECONDS);
+        repo(&h).default_at_maturity(&h.cash_lender, &id);
+
+        let lender = rwa(&h).balance(&h.cash_lender);
+        assert_eq!(rwa(&h).balance(&h.cash_borrower), 100 * UNIT - lender);
+        assert_eq!(repo(&h).claim_yield(&id), 2 * UNIT);
+        assert_eq!(rwa(&h).balance(&h.repo), 0);
+    }
+
+    /// Why the default paths only record yield: a borrower the issuer has frozen cannot be paid, and
+    /// that must not stop the lender from being made whole.
+    #[test]
+    fn a_borrower_who_cannot_receive_the_asset_cannot_block_a_default() {
+        let mut h = setup_sac();
+        let issuer = Address::generate(&h.env);
+        let regulated = h.env.register_stellar_asset_contract_v2(issuer);
+        regulated.issuer().set_flag(IssuerFlags::RevocableFlag);
+        h.rwa = regulated.address();
+        repo(&h).configure_asset(
+            &h.admin,
+            &h.rwa,
+            &h.price_guard,
+            &500,
+            &MarginThresholds {
+                warning_bps: 7_000,
+                margin_call_bps: 8_000,
+                liquidation_bps: 9_500,
+            },
+            &1_000_000_000_000,
+            &(30 * 24 * 3_600),
+        );
+        set_price(&h, PRICE_SCALE);
+        let id = settle(&h, 100 * UNIT, 90 * UNIT);
+        distribute(&h, 2 * UNIT);
+        let asset = token::StellarAssetClient::new(&h.env, &h.rwa);
+        asset.set_authorized(&h.cash_borrower, &false);
+
+        set_price(&h, PRICE_SCALE / 2);
+        repo(&h).call_margin(&h.keeper, &id);
+        h.env
+            .ledger()
+            .set_timestamp(h.env.ledger().timestamp() + MARGIN_CURE_GRACE_SECONDS);
+        repo(&h).default_close(&h.keeper, &id);
+        assert_eq!(rwa(&h).balance(&h.cash_lender), 100 * UNIT);
+        assert!(repo(&h).try_claim_yield(&id).is_err());
+
+        // The refused claim changed nothing: it is paid once the issuer lifts the freeze.
+        asset.set_authorized(&h.cash_borrower, &true);
+        assert_eq!(repo(&h).claim_yield(&id), 2 * UNIT);
+    }
+
+    #[test]
+    fn yield_does_not_change_the_margin_and_can_be_claimed_while_paused() {
+        let h = setup_sac();
+        let id = settle(&h, 100 * UNIT, 90 * UNIT);
+        let before = repo(&h).margin_view(&id);
+        distribute(&h, 50 * UNIT);
+        let after = repo(&h).margin_view(&id);
+        assert_eq!(after.collateral_value, before.collateral_value);
+        assert_eq!(after.ltv_bps, before.ltv_bps);
+
+        repo(&h).call_margin(&h.keeper, &id);
+        repo(&h).pause(&h.pauser, &PauseScope::All);
+        assert_eq!(repo(&h).claim_yield(&id), 50 * UNIT);
+        assert!(repo(&h).trade(&id).pending_margin_call);
+        assert_eq!(repo(&h).margin_view(&id).ltv_bps, before.ltv_bps);
+    }
+
+    #[test]
+    fn units_that_arrive_with_no_trade_open_are_never_credited_to_a_later_one() {
+        let h = setup_sac();
+        distribute(&h, 5 * UNIT);
+        let id = settle(&h, 100 * UNIT, 50 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&id), 0);
+        distribute(&h, UNIT);
+        assert_eq!(repo(&h).claim_yield(&id), UNIT);
+        unwind_at_maturity(&h, id);
+        assert_eq!(rwa(&h).balance(&h.repo), 5 * UNIT);
+    }
+
+    #[test]
+    fn an_unsettled_trade_has_no_yield() {
+        let h = setup_sac();
+        settle(&h, 100 * UNIT, 50 * UNIT);
+        let id = propose(&h, 100 * UNIT, 50 * UNIT, 500, h.env.ledger().timestamp() + 3_600);
+        distribute(&h, 5 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&id), 0);
+        assert!(repo(&h).try_claim_yield(&id).is_err());
+        repo(&h).cancel_proposal(&h.cash_lender, &id);
+        assert!(repo(&h).try_claim_yield(&id).is_err());
+    }
+
+    /// Shares that do not divide evenly round down, whatever the order and number of claims, so the
+    /// contract always keeps every pledged unit.
+    #[test]
+    fn rounding_never_eats_into_the_pledges() {
+        let h = setup_sac();
+        let pledges = [1i128, 3, 7, 1_000_003];
+        let trades: std::vec::Vec<u64> = pledges
+            .iter()
+            .map(|units| settle_for(&h, &Address::generate(&h.env), *units, 1))
+            .collect();
+        let pledged: i128 = pledges.iter().sum();
+        let mut distributed = 0;
+        for amount in [1i128, 5, 1_000_000, 17, 999_999_937] {
+            distribute(&h, amount);
+            distributed += amount;
+            for id in &trades {
+                let _ = repo(&h).try_claim_yield(id);
+                assert!(rwa(&h).balance(&h.repo) >= pledged);
+            }
+        }
+        let paid: i128 = distributed - (rwa(&h).balance(&h.repo) - pledged);
+        assert!(paid <= distributed);
+        assert!(distributed - paid < 20, "lost {} units", distributed - paid);
+        for id in trades {
+            unwind_at_maturity(&h, id);
+        }
+    }
+
+    /// An issuer clawback leaves the contract short. A claim then pays only what is held above the
+    /// pledged units, and the trades still close.
+    #[test]
+    fn a_clawback_cannot_make_a_claim_spend_pledged_units() {
+        let mut h = setup_sac();
+        // The mock token stands in for a clawback: units leave the contract without its consent.
+        h.rwa = h.env.register(MockToken, ());
+        repo(&h).configure_asset(
+            &h.admin,
+            &h.rwa,
+            &h.price_guard,
+            &500,
+            &MarginThresholds {
+                warning_bps: 7_000,
+                margin_call_bps: 8_000,
+                liquidation_bps: 9_500,
+            },
+            &1_000_000_000_000,
+            &(30 * 24 * 3_600),
+        );
+        set_price(&h, PRICE_SCALE);
+        let id = settle(&h, 100 * UNIT, 50 * UNIT);
+        distribute(&h, 5 * UNIT);
+        repo(&h).claim_yield(&id);
+        distribute(&h, 5 * UNIT);
+        repo(&h).top_up(&h.cash_borrower, &id, &UNIT); // credits the 5 units
+        mint(&h, &h.rwa, &h.repo, -3 * UNIT);
+
+        assert_eq!(repo(&h).claim_yield(&id), 2 * UNIT);
+        assert_eq!(rwa(&h).balance(&h.repo), 101 * UNIT);
+        assert_eq!(repo(&h).accrued_yield(&id), 3 * UNIT);
+        assert!(repo(&h).try_claim_yield(&id).is_err());
+        unwind_at_maturity(&h, id);
+        assert_eq!(rwa(&h).balance(&h.repo), 0);
     }
 }

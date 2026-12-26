@@ -100,6 +100,7 @@ invariant 5 ("pausing cannot move funds") requires it.
 | `pledge-vault` | `liquidate` | The keeper seizing collateral must work while paused. |
 | `repo-dvp` | `unwind` | Leg 2 at or after maturity closes the trade and returns collateral. |
 | `repo-dvp` | `top_up` | Adds collateral; a borrower must be able to cure a call while paused. |
+| `repo-dvp` | `claim_yield` | Pays the borrower yield it already owns; no position's margin changes. |
 | `repo-dvp` | `call_margin`, `default_close` | Keeper evaluation and enforcement must keep running. |
 | `exit-desk` | `withdraw` | The desk withdrawing its own balance, not a holder's funds. |
 

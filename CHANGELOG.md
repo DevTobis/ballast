@@ -6,6 +6,11 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- `RepoDvP` passes yield on the pledged RWA through to the cash borrower (#833). Units a distributing asset pays
+  the contract during the term are shared across the open trades pro rata; `claim_yield(id)` pays them out (anyone
+  may call it, only the borrower is paid, also after an unwind or default), and `accrued_yield(id)` reads the
+  amount owed. **Breaking:** the `RepoTrade` struct returned by `trade` gains `yield_index` and `yield_accrued`, and the
+  contract must be redeployed.
 - Operator runbooks in `docs/runbooks/` for low operator balance, reconciliation break, indexer lag and key
   rotation, a `price_degraded` section in the halt runbook, and an index by alert name (#774). `contracts/README.md`
   now queues the NAV key change when rotating the publisher; the step it gave before is rejected by the contract.

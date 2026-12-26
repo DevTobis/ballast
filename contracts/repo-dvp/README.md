@@ -11,6 +11,7 @@ The `RepoDvP` contract provides bilateral repos of Real World Asset (RWA) tokens
 5. **Default**:
    - `default_close`: If a margin call expires uncured, the keeper defaults the trade, transferring collateral to the lender up to exposure and returning surplus to the borrower.
    - `default_at_maturity`: If an unpaid trade remains past `maturity_at + maturity_grace`, the lender or keeper defaults the trade.
+6. **Yield**: Units a distributing RWA pays on the escrowed collateral belong to the cash borrower. `claim_yield` sends them, during the term or after the trade closes; see [Yield on pledged units](#yield-on-pledged-units).
 
 ---
 
@@ -33,6 +34,7 @@ shapes in [`../EVENTS.md`](../EVENTS.md). Admin events are in the second table b
 | `release` | `(Symbol("release"), id: u64)` | `units: i128` | `release_excess` | Published when the borrower takes back excess collateral; the LTV after the release stays under `warning_bps`. |
 | `default` | `(Symbol("default"), id: u64)` | `(lender_units: i128, borrower_units: i128)` | `default_close` | Published when an uncured margin call is defaulted by the keeper. |
 | `mat_def` | `(Symbol("mat_def"), id: u64)` | `(lender_units: i128, borrower_units: i128)` | `default_at_maturity` | Published when an unpaid trade past maturity grace is defaulted. |
+| `yield` | `(Symbol("yield"), id: u64)` | `(cash_borrower: Address, units: i128)` | `claim_yield` | Published when yield earned on a trade's pledged units is paid to its cash borrower. |
 
 ### Admin events
 
@@ -159,6 +161,38 @@ and the rest goes back to the borrower. `owed` is the margin exposure for `defau
 full leg-2 `total_due` for `default_at_maturity`. If the collateral is worth less than what is
 owed, the lender takes all of it and bears the shortfall.
 
+## Yield on pledged units
+
+A distributing RWA (`YieldType::Distributing`) pays its holders in new units, and during a repo the
+holder is this contract. That yield goes to the cash borrowers (#833); accumulating assets raise their
+price instead, so nothing here applies to them.
+
+- **Attribution.** Per asset, the contract tracks the units pledged by settled trades and the other
+  units it has already accounted for. Balance above the two is new yield. It is shared across the
+  trades open at that moment, pro rata to pledged units, through a cumulative yield-per-unit index.
+  Every call that changes pledged units credits what has arrived first, so opening or topping up a
+  trade after a distribution earns nothing from it.
+- **Payment.** Anyone may call `claim_yield(id)`; it pays only that trade's cash borrower. It works
+  while the trade is settled and after it was unwound or defaulted, and it is not pause-gated.
+  `unwind` and the default paths record the yield but do not send it, so a borrower who cannot receive
+  the asset cannot block a default. `accrued_yield(id)` reads the amount owed.
+- **Default.** The borrower keeps yield that arrived before the default, even when the lender bears a
+  shortfall. Yield is never counted as collateral.
+- **Example.** Trades A (100 units) and B (300 units) are open and the issuer pays the contract 8
+  units: A is owed 2 and B is owed 6.
+
+Limits:
+
+- Yield is credited when it reaches the contract, not by the issuer's record date. A trade that closes
+  between the two earns nothing from that distribution; the trades open when it lands share it.
+- Only yield paid in the pledged asset is passed through. A distribution in another token, such as
+  USDC, is not.
+- Units that arrive while no trade in the asset is open are set aside. They are never credited to a
+  later trade, and no entry point pays them out.
+- Shares round down. The dust stays in the contract.
+- If the issuer claws units back from the contract, a claim pays only what is held above the pledged
+  units, and later yield fills the gap before any of it is credited.
+
 ## Entry points
 
 | Function | Caller | Preconditions | Pause-gated | Event |
@@ -190,7 +224,8 @@ owed, the lender takes all of it and bears the shortfall.
 | `release_excess` | cash borrower | status `Settled`; no open call; price usable; post-release LTV below `warning_bps` | **yes** (`Repos` / `All`) | `release` |
 | `default_close` | keeper | status `Settled`; call open; past `cure_deadline`; price `Ok`; still MarginCall or worse | no | `default` |
 | `default_at_maturity` | cash lender or keeper | status `Settled`; past `maturity_at + maturity_grace`; price `Ok` | no | `mat_def` |
-| `margin_view`, `trade` | anyone | read-only | no | none |
+| `claim_yield` | anyone (pays the cash borrower) | yield owed on the trade; any status | no | `yield` |
+| `margin_view`, `trade`, `accrued_yield` | anyone | read-only | no | none |
 | `extend_ttl` | anyone | permissionless keep-alive for one trade and the instance | no | none |
 
 ## Failure modes
@@ -245,7 +280,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: a term repo must mature within 30 days` | `propose` | Kind `Term` with a term longer than 30 days. | Yes |
 | `repo-dvp: cash_amount exceeds asset max_cash_per_trade` | `propose`, `accept_and_settle` | The cash amount is above the asset's cap. In `accept_and_settle` it means the cap was lowered after the proposal. | `propose`: Yes. `accept_and_settle`: No, the lender cancels and proposes again |
 | `repo-dvp: term exceeds asset max_term_seconds` | `propose`, `accept_and_settle` | The term is above the asset's cap (in `accept_and_settle`, the time left to maturity). | `propose`: Yes. `accept_and_settle`: No, the lender cancels and proposes again |
-| `repo-dvp: trade not found` | every call that takes a trade id (`cancel_proposal`, `accept_and_settle`, `unwind`, `call_margin`, `top_up`, `release_excess`, `default_close`, `default_at_maturity`), and the reads `trade`, `margin_view`, `extend_ttl` | This contract has no trade with that id. | Yes: check the id and the contract address |
+| `repo-dvp: trade not found` | every call that takes a trade id (`cancel_proposal`, `accept_and_settle`, `unwind`, `call_margin`, `top_up`, `release_excess`, `default_close`, `default_at_maturity`, `claim_yield`), and the reads `trade`, `margin_view`, `accrued_yield`, `extend_ttl` | This contract has no trade with that id. | Yes: check the id and the contract address |
 | `repo-dvp: trade is not in proposed status` | `cancel_proposal`, `accept_and_settle` | The trade is already settled, cancelled, unwound or defaulted. | No: nothing is left to do on it |
 | `repo-dvp: caller is neither lender nor borrower` | `cancel_proposal` | The caller is not a party to the trade. | Yes: sign as the lender or the borrower |
 | `repo-dvp: caller is not the trade's cash borrower` | `accept_and_settle` | The caller is not the borrower the lender named. | Yes: sign as that borrower |
@@ -270,6 +305,7 @@ Every message below is copied from `src/lib.rs` (and, for the `margin:` and `col
 | `repo-dvp: cannot release all collateral` | `release_excess` | `units` is not below the pledged units. | Yes: release less |
 | `repo-dvp: price is not usable` | `release_excess` | PriceGuard reports the price as `Degraded` or `Halted`. | Wait |
 | `repo-dvp: post-release LTV exceeds warning threshold` | `release_excess` | After the release the position would sit at or above `warning_bps`. | Yes: release less |
+| `repo-dvp: no yield to claim` | `claim_yield` | No yield has arrived on this trade's units since the last claim, or an issuer clawback left nothing above the pledged units. Also raised for a closed trade that has been paid in full. | Wait for a distribution |
 
 ### Defaults
 
@@ -307,7 +343,7 @@ These come from `ballast_common::Error` and carry a number rather than a message
 | Error | Raised by | Cause | Caller can fix? |
 |---|---|---|---|
 | `NotInitialized` (`Error(Contract, #1)`) | any call that reads the stored roles before `initialize` ran: every admin, pauser, keeper and risk entry point, and `unwind` or `default_at_maturity` from a caller who is not a party | The contract has not been initialized. | Admin |
-| `Paused` (`Error(Contract, #3)`) | `accept_and_settle`, `release_excess` | `Repos` or `All` is paused. Adding risk is stopped; `propose`, `cancel_proposal`, `unwind`, `top_up`, `call_margin` and the default paths are deliberately not gated. | Wait: an unpause is queued and executes after 48 hours |
+| `Paused` (`Error(Contract, #3)`) | `accept_and_settle`, `release_excess` | `Repos` or `All` is paused. Adding risk is stopped; `propose`, `cancel_proposal`, `unwind`, `top_up`, `call_margin`, `claim_yield` and the default paths are deliberately not gated. | Wait: an unpause is queued and executes after 48 hours |
 
 The other codes in `ballast_common::Error` (`AlreadyInitialized`, `TimelockNotElapsed`, `NotFound`, `InvalidInput`, `Unauthorized`) are not raised by RepoDvp's entry points: `initialize` and the timelock and not-found checks above still panic with the strings in the tables.
 

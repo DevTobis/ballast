@@ -93,6 +93,19 @@ export class RepoDvpClient extends BaseContractClient {
     return this.invoke(source, "release_excess", [scAddress(source), scU64(id), scI128(units)]);
   }
 
+  /**
+   * Pays the yield earned on a trade's pledged units to its cash borrower. Any `source` may send it;
+   * the borrower is always the recipient. Fails when nothing is owed, see `accruedYield`.
+   */
+  claimYield(source: string, id: bigint): Promise<string> {
+    return this.invoke(source, "claim_yield", [scU64(id)]);
+  }
+
+  /** Read-only: yield owed to the trade's cash borrower and not yet claimed, in asset units. */
+  accruedYield(id: bigint): Promise<bigint> {
+    return this.read<bigint>("accrued_yield", [scU64(id)]);
+  }
+
   /** Read-only margin snapshot; simulated, so it costs nothing and changes nothing. */
   marginView(id: bigint): Promise<OnChainRepoMargin> {
     return this.read<OnChainRepoMargin>("margin_view", [scU64(id)]);

@@ -136,6 +136,7 @@ longer pause names use `Symbol::new`. Both decode to the same plain string in `c
 | `release` | `id: u64` | `units: i128` (bare value) | `release_excess` (cash borrower; refused while `Repos` is paused) | Borrower took back `units` of excess collateral; the post-release LTV is under `warning_bps` |
 | `default` | `id: u64` | `(lender_units: i128, borrower_units: i128)` | `default_close` (keeper) | Cure deadline passed without a cure: lender takes `lender_units`, the rest goes back to the borrower |
 | `mat_def` | `id: u64` | `(lender_units: i128, borrower_units: i128)` | `default_at_maturity` (cash lender or keeper) | Leg 2 not repaid by `maturity_at + maturity_grace`; same split as `default` |
+| `yield` | `id: u64` | `(cash_borrower: Address, units: i128)` | `claim_yield` (anyone; not pause-gated) | Yield earned on the trade's pledged units paid to its borrower, in units of the pledged asset. Can follow `unwind`, `default` or `mat_def` |
 | `usdc` | none (topic is the 1-tuple `(Symbol,)`) | `(old_usdc: Option<Address>, new_usdc: Address)` | `set_usdc` (admin) | Cash-leg token set or changed; `old_usdc` is `None` on the first call |
 | `curegrace` | none | `(old_seconds: u64, new_seconds: u64)` | `set_cure_grace` (admin) | Cure window for margin calls opened from now on |
 | `matgrace` | none | `(old_seconds: u64, new_seconds: u64)` | `set_maturity_grace` (admin) | Grace past maturity before `default_at_maturity` |
