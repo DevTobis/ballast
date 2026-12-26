@@ -63,7 +63,7 @@ export function buildAuthHook(config: ApiConfig, db: Database) {
 
     if (typeof apiKey === "string" && typeof signature === "string") {
       // Bound the cost of guessing: too many failed attempts from one address are refused outright.
-      if (failureCount(request.ip) > FAILURES_PER_MINUTE) {
+      if (failureCount(request.ip) >= FAILURES_PER_MINUTE) {
         return reply.code(429).send({ error: "too many failed authentication attempts" });
       }
       const result = await verifyApiKeyRequest(db, config.apiKeySecretKey, {
@@ -96,7 +96,7 @@ export function buildAuthHook(config: ApiConfig, db: Database) {
     }
 
     if (authHeader?.startsWith("Bearer ")) {
-      if (failureCount(request.ip) > FAILURES_PER_MINUTE) {
+      if (failureCount(request.ip) >= FAILURES_PER_MINUTE) {
         return reply.code(429).send({ error: "too many failed authentication attempts" });
       }
       const token = authHeader.slice("Bearer ".length);
