@@ -280,6 +280,60 @@ fn has_published_readings(env: &Env, asset: &Address) -> bool {
             .has(&DataKey::NavRecord(asset.clone()))
 }
 
+/// The widest `band_bps` and `daily_move_band_bps` accepted, in bps: 10,000 = 100%, the same cap
+/// `ballast_common::asset::AssetConfig::validate` applies to `Registry`'s copy. Both must also be
+/// above zero: a zero daily band halts on any median that is not identical to the last one.
+pub const MAX_BAND_BPS: u32 = 10_000;
+
+/// The shortest `max_staleness_s` accepted: 60 seconds. At zero, only a reading stamped with the
+/// ledger's own second is fresh, so the asset would be `Degraded` almost always.
+pub const MIN_STALENESS_S: u64 = 60;
+
+/// The longest `max_staleness_s` accepted: 7 days. Long enough for a weekly NAV, and short enough
+/// to refuse a value given in milliseconds (one hour in milliseconds is about 41 days in seconds).
+pub const MAX_STALENESS_S: u64 = 7 * 24 * 60 * 60;
+
+fn validate_band_bps(band_bps: u32) {
+    assert!(
+        band_bps > 0 && band_bps <= MAX_BAND_BPS,
+        "price-guard: band_bps must be between 1 and 10000"
+    );
+}
+
+fn validate_daily_move_band_bps(daily_move_band_bps: u32) {
+    assert!(
+        daily_move_band_bps > 0 && daily_move_band_bps <= MAX_BAND_BPS,
+        "price-guard: daily_move_band_bps must be between 1 and 10000"
+    );
+}
+
+fn validate_max_staleness_s(max_staleness_s: u64) {
+    assert!(
+        (MIN_STALENESS_S..=MAX_STALENESS_S).contains(&max_staleness_s),
+        "price-guard: max_staleness_s must be between 60 and 604800 seconds"
+    );
+}
+
+/// Applies `configure_asset`'s bounds to a queued change, so the timelocked path cannot store a
+/// value the direct one refuses.
+fn validate_config_change(change: &ConfigChange) {
+    match change {
+        ConfigChange::BandBps(_, band) => validate_band_bps(*band),
+        ConfigChange::DailyMoveBandBps(_, daily) => validate_daily_move_band_bps(*daily),
+        ConfigChange::MaxStalenessSeconds(_, staleness) => validate_max_staleness_s(*staleness),
+        ConfigChange::Asset(_, band, daily, _, _, staleness) => {
+            validate_band_bps(*band);
+            validate_daily_move_band_bps(*daily);
+            validate_max_staleness_s(*staleness);
+        }
+        ConfigChange::WindowSeconds(..)
+        | ConfigChange::WindowMoveBandBps(..)
+        | ConfigChange::IssuerPubKey(..)
+        | ConfigChange::RequireNavSignature(..)
+        | ConfigChange::SourceMaxStaleness(..) => {}
+    }
+}
+
 fn read_config(env: &Env, asset: &Address) -> AssetGuardConfig {
     let key = DataKey::Config(asset.clone());
     let config: AssetGuardConfig = env
@@ -940,6 +994,9 @@ impl PriceGuard {
     ///
     /// Tightening changes (smaller bands, shorter staleness, longer window) apply immediately;
     /// loosening changes must be queued via `queue_config` and wait for the 48h timelock.
+    ///
+    /// Panics unless `band_bps` and `daily_move_band_bps` are in `1..=MAX_BAND_BPS` and
+    /// `max_staleness_s` is in `MIN_STALENESS_S..=MAX_STALENESS_S` (#797).
     pub fn configure_asset(
         env: Env,
         admin: Address,
@@ -953,6 +1010,9 @@ impl PriceGuard {
         admin.require_auth();
         access::require_admin(&env);
         ttl::extend_instance(&env);
+        validate_band_bps(band_bps);
+        validate_daily_move_band_bps(daily_move_band_bps);
+        validate_max_staleness_s(max_staleness_s);
 
         let config_key = DataKey::Config(asset.clone());
         let existing: Option<AssetGuardConfig> = env.storage().persistent().get(&config_key);
@@ -1184,11 +1244,13 @@ impl PriceGuard {
     }
 
     /// Queues a loosening configuration change, subject to a 48h timelock delay.
-    /// Admin only. Returns the monotonic ID for `execute_config`.
+    /// Admin only. Returns the monotonic ID for `execute_config`. Refuses values outside the
+    /// bounds documented on `configure_asset`.
     pub fn queue_config(env: Env, admin: Address, change: ConfigChange) -> u64 {
         admin.require_auth();
         access::require_admin(&env);
         ttl::extend_instance(&env);
+        validate_config_change(&change);
 
         let id = timelock::next_id(&env);
         let key = DataKey::PendingConfig(id);
@@ -1238,6 +1300,8 @@ impl PriceGuard {
             timelock::is_ready(&env, pending.executes_at),
             "price-guard: timelock has not elapsed"
         );
+        // Again here for a change queued before these bounds existed.
+        validate_config_change(&pending.change);
 
         match pending.change.clone() {
             ConfigChange::BandBps(asset, val) => {
@@ -3836,6 +3900,150 @@ mod test {
             ],
         );
         env.crypto().ed25519_verify(&pubkey, &msg2, &sig2);
+    }
+
+    /// Configures a new asset with the given values and a default window, returning whether it was
+    /// accepted. A refusal must leave the asset unconfigured.
+    fn configures_new_asset(band_bps: u32, daily_move_band_bps: u32, max_staleness_s: u64) -> bool {
+        let (env, client, admin, _publisher, _risk, _asset) = setup_with_admin(50, 100, 3600);
+        let asset = Address::generate(&env);
+        let accepted = client
+            .try_configure_asset(
+                &admin,
+                &asset,
+                &band_bps,
+                &daily_move_band_bps,
+                &DEFAULT_WINDOW_SECONDS,
+                &DEFAULT_WINDOW_MOVE_BAND_BPS,
+                &max_staleness_s,
+            )
+            .is_ok();
+        assert_eq!(client.asset_config(&asset).is_some(), accepted);
+        accepted
+    }
+
+    #[test]
+    fn configure_asset_bounds_band_bps() {
+        assert!(!configures_new_asset(0, 100, 3600));
+        assert!(configures_new_asset(1, 100, 3600));
+        assert!(configures_new_asset(2, 100, 3600));
+        assert!(configures_new_asset(MAX_BAND_BPS - 1, 100, 3600));
+        assert!(configures_new_asset(MAX_BAND_BPS, 100, 3600));
+        assert!(!configures_new_asset(MAX_BAND_BPS + 1, 100, 3600));
+        assert!(!configures_new_asset(u32::MAX, 100, 3600));
+    }
+
+    #[test]
+    fn configure_asset_bounds_daily_move_band_bps() {
+        assert!(!configures_new_asset(50, 0, 3600));
+        assert!(configures_new_asset(50, 1, 3600));
+        assert!(configures_new_asset(50, 2, 3600));
+        assert!(configures_new_asset(50, MAX_BAND_BPS - 1, 3600));
+        assert!(configures_new_asset(50, MAX_BAND_BPS, 3600));
+        assert!(!configures_new_asset(50, MAX_BAND_BPS + 1, 3600));
+        assert!(!configures_new_asset(50, u32::MAX, 3600));
+    }
+
+    #[test]
+    fn configure_asset_bounds_max_staleness_s() {
+        assert!(!configures_new_asset(50, 100, 0));
+        assert!(!configures_new_asset(50, 100, MIN_STALENESS_S - 1));
+        assert!(configures_new_asset(50, 100, MIN_STALENESS_S));
+        assert!(configures_new_asset(50, 100, MIN_STALENESS_S + 1));
+        assert!(configures_new_asset(50, 100, MAX_STALENESS_S - 1));
+        assert!(configures_new_asset(50, 100, MAX_STALENESS_S));
+        assert!(!configures_new_asset(50, 100, MAX_STALENESS_S + 1));
+        // The scripts' 46,800s default, passed in milliseconds by mistake.
+        assert!(!configures_new_asset(50, 100, 46_800_000));
+    }
+
+    /// The defaults of `scripts/deploy.sh`, `redeploy-price-guard.sh` and
+    /// `deploy-mainnet-prices.sh`.
+    #[test]
+    fn configure_asset_accepts_the_deploy_script_values() {
+        assert!(configures_new_asset(50, 100, 46_800));
+    }
+
+    #[test]
+    #[should_panic(expected = "price-guard: band_bps must be between 1 and 10000")]
+    fn configure_asset_names_a_bad_band_bps() {
+        setup(0, 100, 3600);
+    }
+
+    #[test]
+    #[should_panic(expected = "price-guard: daily_move_band_bps must be between 1 and 10000")]
+    fn configure_asset_names_a_bad_daily_move_band_bps() {
+        setup(50, 0, 3600);
+    }
+
+    #[test]
+    #[should_panic(expected = "price-guard: max_staleness_s must be between 60 and 604800 seconds")]
+    fn configure_asset_names_a_bad_max_staleness_s() {
+        setup(50, 100, 0);
+    }
+
+    /// Tightening is immediate, so zero must not get through as the tightest value of all.
+    #[test]
+    fn configure_asset_bounds_apply_when_tightening_an_existing_asset() {
+        let (_env, client, admin, _publisher, _risk, asset) = setup_with_admin(50, 100, 3600);
+        let before = client.asset_config(&asset);
+        for (band, daily, staleness) in [(0, 100, 3600), (50, 0, 3600), (50, 100, 0)] {
+            assert!(client
+                .try_configure_asset(&admin, &asset, &band, &daily, &86_400, &100, &staleness)
+                .is_err());
+        }
+        assert_eq!(client.asset_config(&asset), before);
+    }
+
+    #[test]
+    fn queue_config_applies_the_configure_asset_bounds() {
+        let (_env, client, admin, _publisher, _risk, asset) = setup_with_admin(50, 100, 3600);
+        let a = || asset.clone();
+        for change in [
+            ConfigChange::BandBps(a(), 0),
+            ConfigChange::BandBps(a(), MAX_BAND_BPS + 1),
+            ConfigChange::DailyMoveBandBps(a(), 0),
+            ConfigChange::DailyMoveBandBps(a(), MAX_BAND_BPS + 1),
+            ConfigChange::MaxStalenessSeconds(a(), MIN_STALENESS_S - 1),
+            ConfigChange::MaxStalenessSeconds(a(), MAX_STALENESS_S + 1),
+            ConfigChange::Asset(a(), 0, 100, 86_400, 100, 3600),
+            ConfigChange::Asset(a(), 50, 0, 86_400, 100, 3600),
+            ConfigChange::Asset(a(), 50, 100, 86_400, 100, 0),
+        ] {
+            assert!(
+                client.try_queue_config(&admin, &change).is_err(),
+                "{change:?} must be refused"
+            );
+        }
+        for change in [
+            ConfigChange::BandBps(a(), 1),
+            ConfigChange::BandBps(a(), MAX_BAND_BPS),
+            ConfigChange::DailyMoveBandBps(a(), 1),
+            ConfigChange::DailyMoveBandBps(a(), MAX_BAND_BPS),
+            ConfigChange::MaxStalenessSeconds(a(), MIN_STALENESS_S),
+            ConfigChange::MaxStalenessSeconds(a(), MAX_STALENESS_S),
+        ] {
+            client.queue_config(&admin, &change);
+        }
+    }
+
+    /// A change queued by a build without the bounds can still be pending after an upgrade.
+    #[test]
+    fn execute_config_refuses_an_out_of_bounds_change_queued_earlier() {
+        let (env, client, _admin, _publisher, _risk, asset) = setup_with_admin(50, 100, 3600);
+        let before = client.asset_config(&asset);
+        let id = 99u64;
+        env.as_contract(&client.address, || {
+            env.storage().persistent().set(
+                &DataKey::PendingConfig(id),
+                &PendingConfigChange {
+                    change: ConfigChange::BandBps(asset.clone(), u32::MAX),
+                    executes_at: 0,
+                },
+            );
+        });
+        assert!(client.try_execute_config(&id).is_err());
+        assert_eq!(client.asset_config(&asset), before);
     }
 
     #[test]

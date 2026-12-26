@@ -272,6 +272,11 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   asset configs and issuer keys; it does not automatically re-register the NAV attestor key, so
   `ConfigChange::IssuerPubKey` must be queued too (`queue_config`, 48h, once per asset) when the
   publisher is the attestor. `configure_issuer_key` only accepts an asset's first key.
+- `configure_asset` and `queue_config` (checked again at `execute_config`) accept only
+  `band_bps` and `daily_move_band_bps` in 1..=10,000 and `max_staleness_s` in 60 s..=7 days (#797).
+  Before this a typo on an asset's first listing, or a "tightening" to zero, took effect with no
+  timelock. `window_seconds`, `window_move_band_bps` and the per-source staleness override are not
+  range-checked. An asset stored earlier with an out-of-range value keeps it until reconfigured.
 - `max_staleness_s` is per asset; RedStone's RWA feeds update every 1-2 hours, so values under that
   make the guard refuse to lend.
 
