@@ -210,13 +210,18 @@ describe("API-key requests through the server", () => {
     expect(tampered.statusCode).toBe(401);
   });
 
-  it("locks an address out after repeated failed attempts", async () => {
+  it.each([
+    ["API-key", { "x-api-key": "bk_unknown", "x-signature": "00", "x-timestamp": NOW_S, "x-nonce": "nonce-dddddddddddddddd" }],
+    ["bearer-token", { authorization: "Bearer not-a-valid-token" }],
+  ])("answers 401 to the 30th failed %s attempt in a minute and 429 to the 31st", async (_label, bad) => {
     const { db } = keyDb();
     const app = buildServer({ config, db, contracts: {} as ContractClients });
-    const bad = { "x-api-key": "bk_unknown", "x-signature": "00", "x-timestamp": NOW_S, "x-nonce": "nonce-dddddddddddddddd" };
-    let last = 0;
-    for (let i = 0; i < 32; i++) last = (await app.inject({ method: "GET", url: "/v1/positions?party=x", headers: bad })).statusCode;
-    expect(last).toBe(429);
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) {
+      statuses.push((await app.inject({ method: "GET", url: "/v1/positions?party=x", headers: bad })).statusCode);
+    }
+    expect(statuses.slice(0, 30)).toEqual(Array(30).fill(401));
+    expect(statuses[30]).toBe(429);
   });
 
   it("creates a key from a session, shows the secret once and never lists it", async () => {
@@ -253,8 +258,8 @@ describe("API-key requests through the server", () => {
     else expect(res.headers["x-api-key-expires-at"]).toBe(warns ? expiresAt.toISOString() : undefined);
   });
 
-  it("stores and lists the expiry when expiresInDays is given, and none otherwise", async () => {
-    const { db } = keyDb(null);
+  it("stores, audits and lists the expiry when expiresInDays is given, and none otherwise", async () => {
+    const { db, audit } = keyDb(null);
     const app = buildServer({ config, db, contracts: {} as ContractClients });
     const create = (payload: Record<string, unknown>) =>
       app.inject({ method: "POST", url: "/v1/api-keys", headers: session, payload });
@@ -267,6 +272,10 @@ describe("API-key requests through the server", () => {
     expect(expiry).toBeGreaterThanOrEqual(before);
     expect(expiry).toBeLessThanOrEqual(Date.now());
     expect(open.json().expiresAt).toBeNull();
+    expect(audit).toMatchObject([
+      { action: "api_key.create", payload: { keyId: dated.json().keyId, expiresAt: dated.json().expiresAt } },
+      { action: "api_key.create", payload: { keyId: open.json().keyId, expiresAt: null } },
+    ]);
 
     const listed = await app.inject({ method: "GET", url: "/v1/api-keys", headers: session });
     expect(listed.json().keys.map((k: { expiresAt: string | null }) => k.expiresAt)).toEqual([dated.json().expiresAt, null]);

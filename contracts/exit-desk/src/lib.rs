@@ -1,11 +1,4 @@
 #![cfg_attr(not(test), no_std)]
-// Contract entry points take their inputs as flat arguments (that's the on-chain interface), and
-// `#[contractimpl]` generates client functions with the same arity.
-#![allow(clippy::too_many_arguments)]
-// Events are published with `Events::publish`, which soroban-sdk now deprecates in favour of
-// `#[contractevent]`. Moving over changes how events are encoded on-chain, so it has to be done
-// together with the off-chain readers (services/indexer, services/ledger) and a redeploy.
-#![allow(deprecated)]
 
 //! `ExitDesk` (PRD §5 Phase 2, §8): swaps an RWA token for USDC in one atomic transaction. The
 //! quoted price is the guarded price minus an exit spread; the USDC comes from a Ballast Exit

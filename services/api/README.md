@@ -84,6 +84,8 @@ delivery is a POST with:
 - `x-ballast-event`, `x-ballast-delivery`
 - `x-ballast-signature: t=<unix>,v1=<hex>` where `v1` is the HMAC-SHA256 of `<t>.<raw body>` under your
   secret. Recompute it, compare in constant time, and reject if `t` is more than 5 minutes old.
+  While a secret is being rotated there is one `v1` per secret, newest first (`t=<unix>,v1=<new>,v1=<old>`):
+  accept the delivery if any `v1` matches. Do not parse the header into a map, which keeps only one of them.
 
 A non-2xx answer is retried after 30s, 2m, 10m, 1h and 6h. After the sixth failed attempt the delivery is
 dead-lettered; see it under `GET /v1/webhooks/subscriptions/:id/deliveries` and requeue it with
