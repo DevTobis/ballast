@@ -5,7 +5,7 @@
  * feed alone and the on-chain guard reports them `Degraded` rather than being fed a made-up NAV.
  */
 import type { IndependentFeedAdapter, IssuerNavAdapter } from "./types.js";
-import { RedstoneAdapter, loadRedstoneFeedContractIds } from "./redstoneAdapter.js";
+import { RedstoneAdapter, loadRedstoneFeedContractIds, parseStringMap } from "./redstoneAdapter.js";
 import { SpikoNavAdapter } from "./spikoNavAdapter.js";
 import { EtherfuseNavAdapter } from "./etherfuseNavAdapter.js";
 
@@ -15,16 +15,11 @@ import { EtherfuseNavAdapter } from "./etherfuseNavAdapter.js";
  * bond is `{"RWA1":"USTRY"}`. Unmapped assets use their own code.
  */
 export function loadIssuerNavSymbols(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  if (!env.ISSUER_NAV_SYMBOLS) return {};
-  try {
-    return JSON.parse(env.ISSUER_NAV_SYMBOLS);
-  } catch {
-    throw new Error("price-guard: ISSUER_NAV_SYMBOLS is not valid JSON");
-  }
+  return parseStringMap(env.ISSUER_NAV_SYMBOLS, "ISSUER_NAV_SYMBOLS");
 }
 
 function withSymbols(adapter: IssuerNavAdapter, symbols: Record<string, string>): IssuerNavAdapter {
-  return { fetchNav: (assetCode) => adapter.fetchNav(symbols[assetCode] ?? assetCode) };
+  return { fetchNav: async (assetCode) => adapter.fetchNav(symbols[assetCode] ?? assetCode) };
 }
 
 /** Issuer codes with no machine-readable NAV source we can call. */

@@ -9,9 +9,9 @@ vi.mock("@ballast/contract-clients", () => ({
 
 const { SpikoNavAdapter } = await import("./spikoNavAdapter.js");
 const { EtherfuseNavAdapter, median } = await import("./etherfuseNavAdapter.js");
-const { RedstoneAdapter, rescalePrice } = await import("./redstoneAdapter.js");
+const { RedstoneAdapter, loadRedstoneFeedContractIds, rescalePrice } = await import("./redstoneAdapter.js");
 const { getJson } = await import("./liveNavShared.js");
-const { getIssuerNavAdapter, getIndependentFeedAdapter } = await import("./registry.js");
+const { getIssuerNavAdapter, getIndependentFeedAdapter, loadIssuerNavSymbols } = await import("./registry.js");
 
 /** Responses recorded from the live endpoints on 2026-10-08 (see ../__fixtures__). */
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../__fixtures__/${name}`, import.meta.url), "utf8"));
@@ -305,5 +305,14 @@ describe("registry", () => {
 
   it("refuses to run without any RedStone feed configured", () => {
     expect(() => getIndependentFeedAdapter({})).toThrow(/REDSTONE_FEED_CONTRACT_IDS is not configured/);
+  });
+
+  it("rejects non-object and non-string values in ISSUER_NAV_SYMBOLS and REDSTONE_FEED_CONTRACT_IDS", () => {
+    for (const bad of ["null", "[]", '"x"', "123", '{"RWA1":123}', '{"RWA1":null}']) {
+      expect(() => loadIssuerNavSymbols({ ISSUER_NAV_SYMBOLS: bad })).toThrow(/ISSUER_NAV_SYMBOLS/);
+      expect(() => loadRedstoneFeedContractIds({ REDSTONE_FEED_CONTRACT_IDS: bad })).toThrow(/REDSTONE_FEED_CONTRACT_IDS/);
+    }
+    expect(loadIssuerNavSymbols({ ISSUER_NAV_SYMBOLS: '{"RWA1":"CETES"}' })).toEqual({ RWA1: "CETES" });
+    expect(loadRedstoneFeedContractIds({ REDSTONE_FEED_CONTRACT_IDS: '{"CETES":"C123"}' })).toEqual({ CETES: "C123" });
   });
 });

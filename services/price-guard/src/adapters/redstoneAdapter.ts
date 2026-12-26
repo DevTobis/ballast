@@ -120,13 +120,27 @@ export class RedstoneAdapter implements IndependentFeedAdapter {
  * Parses `REDSTONE_FEED_CONTRACT_IDS` — a JSON map `assetCode -> feed contract id`. Throws on
  * malformed JSON rather than silently ignoring it.
  */
-export function loadRedstoneFeedContractIds(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  if (!env.REDSTONE_FEED_CONTRACT_IDS) {
+export function parseStringMap(raw: string | undefined, envName: string): Record<string, string> {
+  if (!raw) {
     return {};
   }
+  let parsed: unknown;
   try {
-    return JSON.parse(env.REDSTONE_FEED_CONTRACT_IDS);
+    parsed = JSON.parse(raw);
   } catch {
-    throw new Error("price-guard: REDSTONE_FEED_CONTRACT_IDS is not valid JSON");
+    throw new Error(`price-guard: ${envName} is not valid JSON`);
   }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`price-guard: ${envName} must be a JSON object mapping strings to strings`);
+  }
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof value !== "string") {
+      throw new Error(`price-guard: ${envName}[${key}] must be a string`);
+    }
+  }
+  return parsed as Record<string, string>;
+}
+
+export function loadRedstoneFeedContractIds(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return parseStringMap(env.REDSTONE_FEED_CONTRACT_IDS, "REDSTONE_FEED_CONTRACT_IDS");
 }
