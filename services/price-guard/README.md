@@ -193,6 +193,48 @@ and `__fixtures__`; `src` has no mock mode.
 - Compute the guarded price or decide on-chain staleness: that is the contract's. The `navSchedule` check
   only alerts and marks the observation row; it never changes what is published.
 
+## Adding a shadow asset
+
+Shadow runs read the asset list from `scripts/shadow-assets.json`. Each entry is a JSON object with these fields:
+
+| Field | Required | Read by | Notes |
+|---|---|---|---|
+| `code` | yes | `seedShadow.ts`, `shadow-run.sh` | Classic asset code (`1–12` alphanumeric characters). |
+| `issuer` | yes | `seedShadow.ts` | Valid Stellar Ed25519 public key (`G...`). |
+| `issuerCode` | yes | `seedShadow.ts` | One of `etherfuse`, `spiko`, or `franklin`. |
+| `ccy` | yes | `seedShadow.ts` | `3–4` letter currency code (e.g. `USD`, `MXN`, `BRL`). |
+| `feed` | no (used by `shadow-run.sh`) | `shadow-run.sh` | RedStone feed contract id (`C...`). `shadow-run.sh` maps `{ [code]: feed }` into `REDSTONE_FEED_CONTRACT_IDS`; `seedShadow.ts` ignores this field. |
+| `priceBandBps` | no | `seedShadow.ts` | Optional override; defaults to `50`. |
+| `dailyMoveBandBps` | no | `seedShadow.ts` | Optional override; defaults to `100`. |
+| `haircutBaseBps` | no | `seedShadow.ts` | Optional override; defaults to `500`. |
+| `haircutFxBps` | no | `seedShadow.ts` | Optional override; defaults to `0`. |
+| `redemptionLagDays` | no | `seedShadow.ts` | Optional override; defaults to `1`. |
+
+### Seed defaults (shadow rows only)
+
+When `seedShadow.ts` inserts a new row into `asset`, it hard-codes `standard: "classic_sac"`, `yieldType: "accumulating"`, `custodyMode: "escrow"`, and `navSchedule: "daily"`, and applies the defaults above (`priceBandBps: 50`, `dailyMoveBandBps: 100`, `haircutBaseBps: 500`, `haircutFxBps: 0`, `redemptionLagDays: 1`). These defaults are only written for shadow rows created by `shadow:seed` (the script is idempotent and skips any asset whose derived `contractC` already exists).
+
+### Stellar Asset Contract (`contractC`) derivation
+
+`seedShadow.ts` derives each asset's SAC id with:
+
+```ts
+new Asset(a.code, a.issuer).contractId("Public Global Stellar Network ; September 2015")
+```
+
+You can preview the derived ids without a database, or cross-check with the Stellar CLI:
+
+```bash
+pnpm --filter @ballast/service-price-guard shadow:seed --dry-run
+stellar contract id asset --asset <CODE>:<ISSUER_G> --network mainnet
+```
+
+### End-to-end steps
+
+1. Append the asset entry (including `feed`) to `scripts/shadow-assets.json`.
+2. Run `pnpm --filter @ballast/service-price-guard shadow:seed --dry-run` to validate all fields and inspect the derived `contractC`.
+3. Run `DATABASE_URL=postgres://... scripts/shadow-run.sh` (runs migrations, executes `shadow:seed`, builds `REDSTONE_FEED_CONTRACT_IDS` from `feed`, and starts `price-guard` with `PRICE_GUARD_PUBLISH=false`).
+
 ## Operator Note: Archived State Recovery
 
 `PriceGuard` extends both contract instance TTL and persistent `Source` storage entries upon each publish (`ttl::extend_instance` and `ttl::extend_persistent`). However, if an asset or feed is unpopulated longer than the persistent entry TTL, or if the contract instance goes uncalled past its lifetime, Soroban moves the entry to archived storage.

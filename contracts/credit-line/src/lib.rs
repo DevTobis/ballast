@@ -1,11 +1,4 @@
 #![cfg_attr(not(test), no_std)]
-// Contract entry points take their inputs as flat arguments (that's the on-chain interface), and
-// `#[contractimpl]` generates client functions with the same arity.
-#![allow(clippy::too_many_arguments)]
-// Events are published with `Events::publish`, which soroban-sdk now deprecates in favour of
-// `#[contractevent]`. Moving over changes how events are encoded on-chain, so it has to be done
-// together with the off-chain readers (services/indexer, services/ledger) and a redeploy.
-#![allow(deprecated)]
 
 //! `CreditLine` (PRD §6.2, §8): lender commitments, draws, repayments, interest accrual, LTV
 //! computation, the margin state machine, and the liquidation entry point. Holds USDC "in transit

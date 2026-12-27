@@ -7,7 +7,7 @@
  *
  * | Secret | Stored in | Key | Encrypted by | Decrypted by |
  * | --- | --- | --- | --- | --- |
- * | A webhook subscription's signing secret | `webhook_subscription.secret_ciphertext` | `WEBHOOK_SECRET_KEY` | `routes/webhooks.ts` | `webhooks/outbox.ts`, to sign each delivery |
+ * | A webhook subscription's signing secret | `webhook_subscription.secret_ciphertext`, and `previous_secret_ciphertext` during a rotation | `WEBHOOK_SECRET_KEY` | `routes/webhooks.ts` | `webhooks/outbox.ts`, to sign each delivery |
  * | An institution API key's secret | `party_api_key.secret_ciphertext` | `API_KEY_SECRET_KEY` | `routes/api-keys.ts` | `apiKeys.ts`, to check a request's signature |
  *
  * A key is 32 bytes given as 64 hex characters (`openssl rand -hex 32`). The two are separate

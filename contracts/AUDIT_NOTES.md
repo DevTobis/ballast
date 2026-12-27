@@ -270,7 +270,13 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
   `queue_role_change` / `execute_role_change` (48h), while the admin moves with the two-step
   `propose_admin` / `accept_admin` pair. A publisher rotation preserves `LastGood`, a `Halted` latch,
   asset configs and issuer keys; it does not automatically re-register the NAV attestor key, so
-  `configure_issuer_key` must be called too when the publisher is the attestor.
+  `ConfigChange::IssuerPubKey` must be queued too (`queue_config`, 48h, once per asset) when the
+  publisher is the attestor. `configure_issuer_key` only accepts an asset's first key.
+- `configure_asset` and `queue_config` (checked again at `execute_config`) accept only
+  `band_bps` and `daily_move_band_bps` in 1..=10,000 and `max_staleness_s` in 60 s..=7 days (#797).
+  Before this a typo on an asset's first listing, or a "tightening" to zero, took effect with no
+  timelock. `window_seconds`, `window_move_band_bps` and the per-source staleness override are not
+  range-checked. An asset stored earlier with an out-of-range value keeps it until reconfigured.
 - `max_staleness_s` is per asset; RedStone's RWA feeds update every 1-2 hours, so values under that
   make the guard refuse to lend.
 
@@ -340,6 +346,10 @@ The table below catalogs every admin, risk, and pauser entry point in `Registry`
 - `pledge` requires the line's own borrower and collateral asset, and refuses to take units in a
   different custody mode than the position already holds (`release` moves tokens or not according to
   the mode recorded on the position, so flipping it under live units would strand them).
+- `pledge` also requires `CreditLine::status_of` to be `Open` (#823), so a `Liquidating` or `Closed`
+  line gains no collateral. `release` has no status check: `CreditLine::close` can leave units in the
+  vault, and the borrower must be able to take them back. `record_lien` has none either, so units
+  pledged while the line was `Open` can still be confirmed by the gateway after it stops being so.
 - `release` cross-calls `CreditLine::debt_of` and `borrower_of`; it only cross-calls `CreditLine::ltv_after` when the line still owes something — with zero debt there is no price or LTV check, so a degraded or halted price cannot trap collateral (#182). Ownership is checked there. `ltv_after` values the units that would remain with CreditLine's own haircut, thresholds, PriceGuard and debt (fees included), and the release needs an `Ok` price and a `Healthy` result. The vault keeps no copy of those parameters, so a release it allows is never one the next `poke` calls unhealthy (#180).
 - `liquidate` has no LTV check by design: it is the liquidation path, keeper-gated. Its safety
   depends on `CreditLine::liquidate` having confirmed the breach first, enforced off-chain by the

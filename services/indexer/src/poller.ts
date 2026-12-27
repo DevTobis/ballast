@@ -6,7 +6,7 @@
 import { scValToNative, xdr } from "@stellar/stellar-sdk";
 import { schema, type Database } from "@ballast/db";
 import { eq, sql } from "drizzle-orm";
-import { createLogger, createConsoleMetricsSink, type Alerter } from "@ballast/observability";
+import { createLogger, createConsoleMetricsSink, type Alerter, type MetricsSink } from "@ballast/observability";
 import { shouldAlertLag, LEDGER_CLOSE_SECONDS } from "./lag.js";
 import type { RpcClient } from "./rpc.js";
 
@@ -134,7 +134,9 @@ export async function pollOnce(
   contractIds: string[],
   cursorLedger?: number,
   logger: IndexerLogger = defaultLogger,
+  metricsSink: MetricsSink = metrics,
 ): Promise<PollOnceResult> {
+  const startedAt = Date.now();
   let desiredStartLedger: number;
   if (cursorLedger !== undefined) {
     desiredStartLedger = cursorLedger + 1;
@@ -256,8 +258,10 @@ export async function pollOnce(
     }
   }
 
-  metrics.increment("indexer.events_ingested", { count: String(events.length) });
-  metrics.gauge("indexer.latest_ledger", latestLedger);
+  metricsSink.increment("indexer.events_ingested", { count: String(events.length) });
+  metricsSink.gauge("indexer.events_per_poll", events.length);
+  metricsSink.gauge("indexer.latest_ledger", latestLedger);
+  metricsSink.timing("indexer.poll_duration_ms", Date.now() - startedAt);
 
   const scannedUpTo = Math.max(cursorLedger ?? 0, latestLedger);
   return {
@@ -283,28 +287,35 @@ export async function runIndexerCycle(
   state: IndexerState,
   alerter: Alerter,
   lagAlertLedgers: number = DEFAULT_LAG_ALERT_LEDGERS,
+  metricsSink: MetricsSink = metrics,
 ): Promise<PollOnceResult> {
-  const { sequence: rpcTip } = await rpcServer.getLatestLedger();
+  try {
+    const { sequence: rpcTip } = await rpcServer.getLatestLedger();
 
-  if (state.lastScannedLedger !== undefined) {
-    const lag = computeRpcLag(rpcTip, state.lastScannedLedger, lagAlertLedgers);
-    if (lag.isLagging) {
-      alerter.fire("rpc_lag_high", {
-        lagLedgers: lag.lagLedgers,
-        latestLedger: rpcTip,
-        lastScannedLedger: state.lastScannedLedger,
-        lastIngestedFrom: state.lastScannedLedger,
+    if (state.lastScannedLedger !== undefined) {
+      const lag = computeRpcLag(rpcTip, state.lastScannedLedger, lagAlertLedgers);
+      metricsSink.gauge("indexer.lag_ledgers", lag.lagLedgers);
+      if (lag.isLagging) {
+        alerter.fire("rpc_lag_high", {
+          lagLedgers: lag.lagLedgers,
+          latestLedger: rpcTip,
+          lastScannedLedger: state.lastScannedLedger,
+          lastIngestedFrom: state.lastScannedLedger,
+        });
+      }
+    }
+
+    const result = await pollOnce(db, rpcServer, contractIds, state.lastScannedLedger, defaultLogger, metricsSink);
+    if (result.skippedFrom !== undefined && result.skippedTo !== undefined) {
+      alerter.fire("event_gap_skipped", {
+        fromLedger: result.skippedFrom,
+        toLedger: result.skippedTo,
       });
     }
+    state.lastScannedLedger = result.scannedUpTo;
+    return result;
+  } catch (err) {
+    metricsSink.increment("indexer.rpc_errors");
+    throw err;
   }
-
-  const result = await pollOnce(db, rpcServer, contractIds, state.lastScannedLedger);
-  if (result.skippedFrom !== undefined && result.skippedTo !== undefined) {
-    alerter.fire("event_gap_skipped", {
-      fromLedger: result.skippedFrom,
-      toLedger: result.skippedTo,
-    });
-  }
-  state.lastScannedLedger = result.scannedUpTo;
-  return result;
 }

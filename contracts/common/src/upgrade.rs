@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 //! Timelocked contract upgrade state shared by Ballast contracts (PRD §6.2, §11).
 //! Upgrades require admin authorization and a 48-hour timelock delay before taking effect.
 

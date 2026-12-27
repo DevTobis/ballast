@@ -32,7 +32,7 @@ The keeper's `cure-expiry` liquidation job explicitly uses the monitor's `margin
 - If poll duration grows as line volume scales, monitor metrics and tune `MARGIN_MONITOR_POLL_MS` to ensure detection lag remains a negligible fraction of `cureWindowS`.
 
 ### Sizing MARGIN_MONITOR_POLL_MS (RPC Calls & DB Queries)
-The polling loop in `src/index.ts` and `src/poll.ts` runs **serially**: it loads open `credit_line` rows, checks each line with a `contract_line_id` one at a time via `await recomputeLine(...)`, and starts the `MARGIN_MONITOR_POLL_MS` sleep **only after the entire pass finishes**.
+The polling loop in `src/index.ts` and `src/poll.ts` loads open `credit_line` rows, checks the lines that have a `contract_line_id` in batches of `MARGIN_MONITOR_CONCURRENCY` (default `10`) via `recomputeLine(...)`, and starts the `MARGIN_MONITOR_POLL_MS` sleep **only after the entire pass finishes**.
 
 Per pass (for `N` open lines with a `contract_line_id`):
 - **RPC calls:** `N` read-only `CreditLine.ltv` simulations (`1` per line).
@@ -53,7 +53,7 @@ Upper-bound estimates per hour when `D << P`:
 | `100` | `24,000` / `24,240` | `12,000` / `12,120` | `6,000` / `6,060` |
 | `250` | `60,000` / `60,240` | `30,000` / `30,120` | `15,000` / `15,060` |
 
-**Public RPC rate limits:** Public Soroban RPC endpoints apply strict per-IP/per-second rate limits. At `100` open lines and the default `15 s` interval (`24,000` simulations/hr, ~`6.7` req/s if passes are fast), a public RPC can throttle or fail simulations, delaying breach detection and extending effective cure windows. When running against a rate-limited RPC, raise `MARGIN_MONITOR_POLL_MS` (keeping it well under `cureWindowS`) or configure `STELLAR_RPC_URL` to use a dedicated RPC node. Because the pause begins after each pass ends, slow RPC responses naturally reduce effective pass frequency as `D` grows.
+**Public RPC rate limits:** Public Soroban RPC endpoints apply strict per-IP/per-second rate limits. At `100` open lines and the default `15 s` interval (`24,000` simulations/hr, ~`6.7` req/s if passes are fast), a public RPC can throttle or fail simulations, delaying breach detection and extending effective cure windows. When running against a rate-limited RPC, raise `MARGIN_MONITOR_POLL_MS` (keeping it well under `cureWindowS`) or configure `STELLAR_RPC_URL` to use a dedicated RPC node. A batch sends its simulations at once, so lower `MARGIN_MONITOR_CONCURRENCY` if the RPC rejects bursts. Because the pause begins after each pass ends, slow RPC responses naturally reduce effective pass frequency as `D` grows.
 
 ## LTV samples
 
@@ -141,6 +141,8 @@ The repo-root `.env` is loaded automatically.
 - `MARGIN_SAMPLE_BPS`, `MARGIN_SAMPLE_MINUTES`: see [LTV samples](#ltv-samples).
 - `MARGIN_MONITOR_POLL_MS`: pause between polls, default `15000`. The next poll starts after the previous
   one finishes plus this pause.
+- `MARGIN_MONITOR_CONCURRENCY`: how many lines are checked at once, default `10`. Anything that is not a
+  positive whole number uses the default. Each pass logs how many lines it checked and how long it took.
 - `ALERT_WEBHOOK_URL`, `ALERT_COOLDOWN_S`: optional delivery of the `margin_call` alert; it is always logged.
 
 ## Source map
@@ -155,6 +157,10 @@ query chain, a stubbed `CreditLineClient` and a spy alerter. It covers: no write
 unchanged; a `margin_event` plus alert on the move to `MarginCall`; a first event treated as coming from
 `Healthy`. The polling loop in `index.ts` is not covered. Test doubles live only in `*.test.ts`; `src` has
 no mock data.
+
+## Shutdown
+
+On `SIGTERM` or `SIGINT`, the monitor finishes any in-flight poll pass, cancels the pause between polls immediately, closes the database pool (`db.$client.end()`), and exits without leaving an insert-then-alert sequence half-written.
 
 ## Does not
 

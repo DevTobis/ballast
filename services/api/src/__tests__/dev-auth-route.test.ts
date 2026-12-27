@@ -14,7 +14,11 @@ beforeAll(() => {
   process.env.ENABLE_DEV_LOGIN = "true";
 });
 afterAll(() => {
-  process.env.ENABLE_DEV_LOGIN = PREVIOUS_ENABLE_DEV_LOGIN;
+  if (PREVIOUS_ENABLE_DEV_LOGIN === undefined) {
+    delete process.env.ENABLE_DEV_LOGIN;
+  } else {
+    process.env.ENABLE_DEV_LOGIN = PREVIOUS_ENABLE_DEV_LOGIN;
+  }
 });
 
 const config: ApiConfig = {

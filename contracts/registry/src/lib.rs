@@ -1,10 +1,4 @@
 #![cfg_attr(not(test), no_std)]
-// Contract entry points take their inputs as flat arguments (that's the on-chain interface), and
-// `#[contractimpl]` generates client functions with the same arity.
-#![allow(clippy::too_many_arguments)]
-// Events are published with `Events::publish`, which soroban-sdk now deprecates in favour of
-// `#[contractevent]`; the other contracts do the same until that migration is decided.
-#![allow(deprecated)]
 
 //! `Registry` (PRD §6.2, §8): asset configs, haircut parameters, role addresses, timelocked
 //! changes. Holds no funds — every other contract reads its `AssetConfig` (via a cross-contract

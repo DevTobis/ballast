@@ -40,7 +40,11 @@ alerts. A failed cycle is logged and retried on the next tick. It stops after th
 | Metric | Type | Labels / Context | Purpose |
 |---|---|---|---|
 | `indexer.events_ingested` | counter | `{ count }` | Count of decoded contract events written to `chain_event` in each cycle. |
+| `indexer.events_per_poll` | gauge | `events.length` | Number of events fetched and ingested during the poll pass. |
 | `indexer.latest_ledger` | gauge | `latestLedger` | The latest ledger sequence observed from the RPC node during the cycle. |
+| `indexer.lag_ledgers` | gauge | `lagLedgers` | Number of ledgers the scanned cursor trails behind the RPC tip. |
+| `indexer.poll_duration_ms` | timing | `ms` | Duration of each `pollOnce` execution in milliseconds. |
+| `indexer.rpc_errors` | counter | — | Incremented when an indexer cycle fails due to an RPC or poll error. |
 | `indexer.events_gap_skipped` | counter | `{ from, to }` | Incremented when the resume point is older than the RPC retention window and a ledger range is skipped (also recorded in `chain_event_gap`). |
 
 ### Alerts

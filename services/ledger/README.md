@@ -24,6 +24,19 @@ lists debit, credit and net per `journal_entry` account; that part is informatio
 enforce that each row is exactly one debit or one credit and that a double entry is balanced and
 atomic. `services/payout-hop` calls the db package directly.
 
+### Journal accounts and ref types
+
+Every entry currently written by the services comes from `bookPayout` in `services/payout-hop/src/hop.ts` (calling `recordJournalEntry` inside an existing database transaction):
+
+| account | ref_type | side | ccy | amount source | caller |
+|---|---|---|---|---|---|
+| `usdc_cash` | `payout_hop` | debit | `USDC` | `booking.amount` (`args.amount`, scaled integer) | `services/payout-hop/src/hop.ts` (`bookPayout`) |
+| `operator:payout_hop` | `payout_hop` | credit | `USDC` | `booking.amount` (`args.amount`, scaled integer) | `services/payout-hop/src/hop.ts` (`bookPayout`) |
+
+Both rows share `refId = args.quoteId ?? randomUUID()`, which is persisted on the `payout_forward` claim row before sending so retries book under the same id.
+
+**Adding a new account:** book balanced debit/credit pairs through `recordDoubleEntry` (or `recordJournalEntry` when already inside a transaction), use a clear `account` and `ref_type` name, and add the new row to the table above in the same pull request so `reconciliation_run.report.journalAccountBalances` stays self-documenting.
+
 ## Run
 
 ```

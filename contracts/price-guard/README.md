@@ -183,5 +183,7 @@ Only allowlisted sources that are not stale are counted.
 |---|---|---|
 | `MAX_FUTURE_SKEW_S` | `60` | A reading may be dated at most this many seconds ahead of ledger time |
 | `MAX_PRICE` | `1_000_000_000 * PRICE_SCALE` | Largest accepted price (7-decimal fixed point) |
+| `MAX_BAND_BPS` | `10_000` | `band_bps` and `daily_move_band_bps` must each be between 1 and this |
+| `MIN_STALENESS_S`, `MAX_STALENESS_S` | `60`, `604_800` (7 days) | `max_staleness_s` must be in this range |
 | Fresh sources | at most 8 | More than 8 fresh sources for one asset is refused |
 | `require_nav_signature` | defaults to `true` | Per asset |

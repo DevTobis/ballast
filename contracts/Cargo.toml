@@ -23,6 +23,19 @@ publish = false
 soroban-sdk = "28.0.0-rc.2"
 ballast-common = { path = "common" }
 
+# Lint policy for every contract crate. Each member opts in with `[lints] workspace = true`; a new
+# crate needs the same two lines.
+[workspace.lints.rust]
+# Events are published with `Events::publish`, which soroban-sdk now deprecates in favour of
+# `#[contractevent]`. Moving over changes how events are encoded on-chain, so it has to be done
+# together with the off-chain readers (services/indexer, services/ledger) and a redeploy.
+deprecated = "allow"
+
+[workspace.lints.clippy]
+# Contract entry points take their inputs as flat arguments (that's the on-chain interface), and
+# `#[contractimpl]` generates client functions with the same arity.
+too_many_arguments = "allow"
+
 [profile.release]
 opt-level = "z"
 overflow-checks = true

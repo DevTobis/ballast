@@ -5,7 +5,7 @@
  *     `price_snapshot`) into `webhook_delivery` rows, one per matching subscription. A delivery's
  *     `(subscription, event_key)` is unique, so scanning the same window again enqueues nothing new.
  *  2. `deliverDue` POSTs every pending delivery that is due, signs it with the subscription's
- *     secret, and on failure reschedules it with backoff. After MAX_ATTEMPTS it becomes `dead`:
+ *     secret (and, during a rotation, the previous one), and on failure reschedules it with backoff. After MAX_ATTEMPTS it becomes `dead`:
  *     the dead-letter queue, kept for inspection and manual redelivery instead of being dropped.
  */
 import { and, eq, lte } from "drizzle-orm";
@@ -189,20 +189,13 @@ export interface DeliverTally {
   dead: number;
 }
 
-/**
- * The secrets a delivery is signed with: the current one, then the one a rotation replaced while
- * its grace period lasts (#904). An expired or missing previous secret is never used.
- */
-export function signingSecrets(
-  sub: { secretCiphertext: string; previousSecretCiphertext?: string | null; previousSecretExpiresAt?: Date | null },
-  secretKey: string,
-  now: Date,
-): string[] {
-  const secrets = [decryptSecret(sub.secretCiphertext, secretKey, "WEBHOOK_SECRET_KEY")];
+/** The secrets to sign with, newest first: the current one, plus a rotated-out one until it expires. */
+function signingSecrets(sub: Subscription, secretKey: string, now: Date): string[] {
+  const boxes = [sub.secretCiphertext];
   if (sub.previousSecretCiphertext && sub.previousSecretExpiresAt && sub.previousSecretExpiresAt > now) {
-    secrets.push(decryptSecret(sub.previousSecretCiphertext, secretKey, "WEBHOOK_SECRET_KEY"));
+    boxes.push(sub.previousSecretCiphertext);
   }
-  return secrets;
+  return boxes.map((box) => decryptSecret(box, secretKey, "WEBHOOK_SECRET_KEY"));
 }
 
 export async function deliverDue(db: Database, options: DeliverOptions): Promise<DeliverTally> {

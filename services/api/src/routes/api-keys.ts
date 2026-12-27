@@ -62,7 +62,7 @@ export function registerApiKeyRoutes(app: FastifyInstance, db: Database, config:
       await tx.insert(schema.auditLog).values({
         actor: request.stellarAccount!,
         action: "api_key.create",
-        payload: { keyId, partyId: request.partyId, scope },
+        payload: { keyId, partyId: request.partyId, scope, expiresAt: expiresAt?.toISOString() ?? null },
       });
 
       // The secret is shown exactly once; only its ciphertext is kept.

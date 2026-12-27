@@ -6,11 +6,18 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
+- Webhook deliveries can carry one `v1` signature per secret, so a signing secret can be rotated without dropping any:
+  `signWebhook` takes a list of secrets and `verifyWebhook` accepts any matching `v1` (#876). The route that starts a
+  rotation is not included. Needs database migration `0018`.
+- Operator runbooks in `docs/runbooks/` for low operator balance, reconciliation break, indexer lag and key
+  rotation, a `price_degraded` section in the halt runbook, and an index by alert name (#774). `contracts/README.md`
+  now queues the NAV key change when rotating the publisher; the step it gave before is rejected by the contract.
 - `PRD.md` section 9 lists every route `services/api` registers (41, up from 17), with how each is authenticated, where
   behaviour differs from the original design, which webhook events are deliverable and which are reserved, and a
   "Not yet" list. `services/api/src/__tests__/prd-routes.test.ts` fails when the list and the code disagree (#923).
 - Optional expiry for institution API keys (`expiresInDays` on creation, `expiresAt` in the list,
   an `x-api-key-expires-at` warning header in the last 7 days). Needs database migration `0015`.
+  The `api_key.create` audit entry records the key's `expiresAt`, or `null` when it has none.
 - `PriceGuard` implements the SEP-40 Oracle Consumer Interface, version 0.1.0 (#795): `base`, `assets`,
   `decimals` (7), `resolution` (60 s), `price`, `prices` and `lastprice`, so protocols such as Blend can read it.
   The view returns `None` unless the guard's status is `Ok`; Ballast's own contracts still use
@@ -35,6 +42,10 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   being in `deploy/.env.prod.example`, and `caddy validate` on `deploy/Caddyfile`. Dummy values only (#772).
 
 ### Changed
+- `PledgeVault::pledge` now refuses a line that is `Liquidating` or `Closed` (#823). It calls
+  `CreditLine::status_of`, so the vault needs a CreditLine deployment that has that getter. `release` is unchanged.
+- `PriceGuard::configure_asset` and `queue_config` now refuse `band_bps` or `daily_move_band_bps` outside
+  1 to 10,000 and `max_staleness_s` outside 60 seconds to 7 days (#797). The deploy scripts' defaults are in range.
 - **Production images (#767):** the service image holds one service's compiled output and production
   dependencies, and runs `node` under `tini` with a `HEALTHCHECK` on the HTTP services. `SERVICE` is now a
   build argument (`--build-arg SERVICE=keeper`), not a runtime variable. Migrations, seeds and operator
