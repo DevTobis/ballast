@@ -16,6 +16,9 @@ import { withPartyAdvisoryLock } from "../party-lock.js";
 
 const MAX_SUBSCRIPTIONS_PER_PARTY = 10;
 
+/** How long the replaced secret keeps signing deliveries after a rotation (#904). */
+export const SECRET_ROTATION_GRACE_S = 24 * 3600;
+
 const createSchema = z.object({
   url: z.string().min(1).max(2048),
   events: z.array(z.enum(DELIVERABLE_WEBHOOK_EVENTS)).min(1),
@@ -185,6 +188,53 @@ export function registerWebhookRoutes(app: FastifyInstance, db: Database, config
         deliveredAt: d.deliveredAt,
       })),
     };
+  });
+
+  /**
+   * Replaces the signing secret (#904). The new secret is returned once, like at creation. The old
+   * one keeps signing deliveries alongside it for `SECRET_ROTATION_GRACE_S`, so a subscriber can
+   * switch without dropping a delivery. Rotating again inside the grace period replaces the
+   * previous secret with the one being retired now: only the newest two are ever valid.
+   */
+  app.post<{ Params: { id: string } }>("/v1/webhooks/subscriptions/:id/rotate-secret", async (request, reply) => {
+    if (!isValidSecretKey(config.webhookSecretKey)) {
+      return reply.code(503).send({ error: "webhooks are not configured on this deployment" });
+    }
+    const result = await withPartyAdvisoryLock(db, request.partyId, async (tx) => {
+      const [sub] = await tx
+        .select()
+        .from(schema.webhookSubscription)
+        .where(
+          and(
+            eq(schema.webhookSubscription.id, request.params.id),
+            eq(schema.webhookSubscription.partyId, request.partyId),
+          ),
+        )
+        .limit(1);
+      // Same answer for missing, inactive and someone else's: don't confirm it exists.
+      if (!sub || !sub.active || sub.partyId !== request.partyId) {
+        return { status: 404, body: { error: "subscription not found" } };
+      }
+
+      const secret = randomBytes(32).toString("hex");
+      const previousSecretExpiresAt = new Date(Date.now() + SECRET_ROTATION_GRACE_S * 1000);
+      await tx
+        .update(schema.webhookSubscription)
+        .set({
+          secretCiphertext: encryptSecret(secret, config.webhookSecretKey, "WEBHOOK_SECRET_KEY"),
+          previousSecretCiphertext: sub.secretCiphertext,
+          previousSecretExpiresAt,
+        })
+        .where(eq(schema.webhookSubscription.id, sub.id));
+      // Never the secret itself, old or new.
+      await tx.insert(schema.auditLog).values({
+        actor: request.stellarAccount ?? `party:${request.partyId}`,
+        action: "webhook.rotate_secret",
+        payload: { subscriptionId: sub.id, partyId: request.partyId, previousSecretExpiresAt: previousSecretExpiresAt.toISOString() },
+      });
+      return { status: 200, body: { id: sub.id, secret, previousSecretExpiresAt: previousSecretExpiresAt.toISOString() } };
+    });
+    return reply.code(result.status).send(result.body);
   });
 
   /** Puts a dead-lettered delivery back in the queue. */

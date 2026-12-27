@@ -100,6 +100,14 @@ port is refused with `webhook URL port <n> is not allowed (allowed: …)`.
 
 An active subscription can be updated with `PATCH /v1/webhooks/subscriptions/:id` accepting optional `url` (re-validated against the private address filter) and `events`. Only the owning party can patch its subscription. The signing secret is retained unchanged and is omitted from the response.
 
+To replace the signing secret, call `POST /v1/webhooks/subscriptions/:id/rotate-secret`. It returns
+`{ id, secret, previousSecretExpiresAt }`, and like at creation the new secret is shown only this once.
+For the next 24 hours every delivery is signed with both secrets, so switch your receiver to the new one
+within that window and nothing is dropped. After `previousSecretExpiresAt` only the new secret signs.
+Rotating again inside the window retires the secret that was current, so at most two are ever valid. Each
+rotation writes a `webhook.rotate_secret` audit entry with the subscription id and the expiry, never a
+secret. Only the owning party can rotate, and an inactive subscription answers 404.
+
 ## Compliance gate
 
 With `COMPLIANCE_ENFORCED=true` (the default in production), these routes refuse a party unless its KYB

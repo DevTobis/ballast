@@ -24,6 +24,7 @@ d0ab8df669c785cd444eb7838d225eab18240afa:services/api/src/__tests__/session-toke
 efa03c61f4e3c74c17972e5af5cafd9ff83e8d37:services/api/src/__tests__/tx-status.test.ts:stellar-secret-seed:12
 9db79d915b220e8b2d9ce6a804389e917e021adf:services/api/src/__tests__/tx-submit-settle.test.ts:stellar-secret-seed:20
 89279ff786dcd611cb667894a6bd347e05c2944f:services/api/src/__tests__/webhooks.test.ts:stellar-secret-seed:270
+9b4307ba35e869467c9525d6f602bb0784c2e81a:services/api/src/__tests__/webhook-secret-rotation.test.ts:stellar-secret-seed:99
 
 # Historical SEP-10 config test input. It fails the Stellar StrKey checksum.
 # Commit 5ab3856 replaced it with a key generated at test runtime.
