@@ -27,7 +27,8 @@ process.once("SIGINT", () => stop.abort());
 async function loop(): Promise<void> {
   while (!stop.signal.aborted) {
     try {
-      await pollOnce(db, creditLineClient, logger);
+      const summary = await pollOnce(db, creditLineClient, logger);
+      logger.info(summary, "margin-monitor: poll pass complete");
     } catch (err) {
       logger.error({ err }, "margin-monitor: poll pass failed");
     }
