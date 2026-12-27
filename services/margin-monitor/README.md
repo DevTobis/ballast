@@ -156,6 +156,10 @@ unchanged; a `margin_event` plus alert on the move to `MarginCall`; a first even
 `Healthy`. The polling loop in `index.ts` is not covered. Test doubles live only in `*.test.ts`; `src` has
 no mock data.
 
+## Shutdown
+
+On `SIGTERM` or `SIGINT`, the monitor finishes any in-flight poll pass, cancels the pause between polls immediately, closes the database pool (`db.$client.end()`), and exits without leaving an insert-then-alert sequence half-written.
+
 ## Does not
 
 - Subscribe to price updates or chain events: it polls, so a state change is seen up to one interval late
