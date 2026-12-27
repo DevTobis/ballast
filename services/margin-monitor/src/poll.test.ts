@@ -109,7 +109,7 @@ describe("pollOnce", () => {
       peakInFlight = Math.max(peakInFlight, inFlight);
       await new Promise((resolve) => setTimeout(resolve, 10));
       inFlight -= 1;
-      return { changed: false, fromState: "Healthy", toState: "Healthy", ltvBps: 4000 };
+      return { changed: false, fromState: "Healthy" as const, toState: "Healthy" as const, ltvBps: 4000 };
     });
     const sample = vi.fn().mockResolvedValue(true);
 
