@@ -609,3 +609,37 @@ describe("withRetry", () => {
     }
   });
 });
+
+describe("indexer metrics", () => {
+  it("emits lag, events_per_poll, and poll_duration_ms via the provided MetricsSink", async () => {
+    const db = fakeDb({ lastLedger: 100 });
+    const rpc = fakeRpc({
+      getLatestLedger: vi.fn().mockResolvedValue({ sequence: 107 }),
+      getEvents: vi.fn().mockResolvedValue({ latestLedger: 107, events: [] }),
+    });
+    const alerter = { fire: vi.fn() };
+    const sink = { increment: vi.fn(), gauge: vi.fn(), timing: vi.fn() };
+    const state = { lastScannedLedger: 100 };
+
+    await runIndexerCycle(db, rpc, ["C1"], state, alerter, 12, sink);
+
+    expect(sink.gauge).toHaveBeenCalledWith("indexer.lag_ledgers", 7);
+    expect(sink.gauge).toHaveBeenCalledWith("indexer.events_per_poll", 0);
+    expect(sink.gauge).toHaveBeenCalledWith("indexer.latest_ledger", 107);
+    expect(sink.timing).toHaveBeenCalledWith("indexer.poll_duration_ms", expect.any(Number));
+    expect(sink.increment).not.toHaveBeenCalledWith("indexer.rpc_errors");
+  });
+
+  it("increments indexer.rpc_errors when a cycle fails", async () => {
+    const db = fakeDb({ lastLedger: 100 });
+    const rpc = fakeRpc({
+      getLatestLedger: vi.fn().mockRejectedValue(new Error("RPC down")),
+    });
+    const alerter = { fire: vi.fn() };
+    const sink = { increment: vi.fn(), gauge: vi.fn(), timing: vi.fn() };
+    const state = { lastScannedLedger: 100 };
+
+    await expect(runIndexerCycle(db, rpc, ["C1"], state, alerter, 12, sink)).rejects.toThrow("RPC down");
+    expect(sink.increment).toHaveBeenCalledWith("indexer.rpc_errors");
+  });
+});
