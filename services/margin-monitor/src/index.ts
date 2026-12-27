@@ -20,7 +20,8 @@ const POLL_INTERVAL_MS = Number(process.env.MARGIN_MONITOR_POLL_MS ?? 15_000);
 async function loop(): Promise<void> {
   for (;;) {
     try {
-      await pollOnce(db, creditLineClient, logger);
+      const summary = await pollOnce(db, creditLineClient, logger);
+      logger.info(summary, "margin-monitor: poll pass complete");
     } catch (err) {
       logger.error({ err }, "margin-monitor: poll pass failed");
     }
