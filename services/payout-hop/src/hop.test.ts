@@ -518,4 +518,38 @@ describe("loadPayoutPolicy", () => {
     expect(loadPayoutPolicy({ ...env, PAYOUT_HOP_MAX_AMOUNT: " 250 " }).maxAmount).toBe(250n * UNIT);
     expect(loadPayoutPolicy({ ...env, PAYOUT_HOP_MAX_AMOUNT: undefined }).maxAmount).toBe(5_000n * UNIT);
   });
+
+  it("defaults PAYOUT_HOP_ASSET_CODE to USDC, trims valid codes, and rejects invalid ones", () => {
+    expect(loadPayoutPolicy(env).assetCode).toBe("USDC");
+    expect(loadPayoutPolicy({ ...env, PAYOUT_HOP_ASSET_CODE: " EURC " }).assetCode).toBe("EURC");
+    for (const bad of ["", "   ", "TOOLONGASSETCODE", "US-DC", "USD!"]) {
+      expect(() => loadPayoutPolicy({ ...env, PAYOUT_HOP_ASSET_CODE: bad }), JSON.stringify(bad)).toThrow(
+        /PAYOUT_HOP_ASSET_CODE must be 1-12 alphanumeric characters/,
+      );
+    }
+  });
+
+  it("uses the configured assetCode in the payment operation and journal entries", async () => {
+    const db = fakeDb();
+    const signer = fakeSigner("SUCCESS");
+    const customPolicy = loadPayoutPolicy({ ...env, PAYOUT_HOP_ASSET_CODE: "EURC" });
+    const args: ForwardPayoutArgs = {
+      fromContractPayoutTxHash: "tx-custom-asset",
+      toAnchorAccount: ANCHOR,
+      amount: 100n * UNIT,
+      memo: "cust-1",
+      usdcAssetAddress: USDC_ISSUER,
+    };
+
+    const res = await forwardPayout(db.db, signer, verified, args, customPolicy, fakeAlerter());
+    expect(res.booked).toBe(true);
+    const op = signer.submittedTx?.operations[0];
+    expect(op?.type).toBe("payment");
+    if (op?.type === "payment") {
+      expect(op.asset.getCode()).toBe("EURC");
+    }
+    const entries = db.journal();
+    expect(entries).toHaveLength(2);
+    expect(entries.every((e) => e.ccy === "EURC")).toBe(true);
+  });
 });
