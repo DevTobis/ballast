@@ -63,7 +63,7 @@ describe("live issuer adapters: bespoke back-office REST calls", () => {
     expect(JSON.parse(init.body)).toEqual({ assetCode: "CETES", holderAddress: "GHOLDER", units: "1000000" });
   });
 
-  it("requestLienRelease DELETEs /v1/liens/{lienRef}", async () => {
+  it("requestLienRelease DELETEs /v1/liens/{lienRef}?assetCode= with no body or Content-Type", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -71,8 +71,10 @@ describe("live issuer adapters: bespoke back-office REST calls", () => {
     await adapter.requestLienRelease("BENJI", "franklin-lien-abc");
 
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("https://api.franklin.example/v1/liens/franklin-lien-abc");
+    expect(url).toBe("https://api.franklin.example/v1/liens/franklin-lien-abc?assetCode=BENJI");
     expect(init.method).toBe("DELETE");
+    expect(init.body).toBeUndefined();
+    expect(init.headers).not.toHaveProperty("Content-Type");
   });
 
   it("requestRedemption POSTs to /v1/redemptions", async () => {

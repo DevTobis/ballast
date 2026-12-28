@@ -57,9 +57,8 @@ export class SpikoAdapter implements IssuerAdapter {
     await issuerApiRequest<void>(
       "SpikoAdapter.requestLienRelease",
       "DELETE",
-      `${this.baseUrl}/v1/liens/${encodeURIComponent(lienRef)}`,
+      `${this.baseUrl}/v1/liens/${encodeURIComponent(lienRef)}?assetCode=${encodeURIComponent(assetCode)}`,
       this.apiKey,
-      { assetCode },
     );
   }
 
