@@ -548,7 +548,7 @@ describe("loadPayoutPolicy", () => {
     if (op?.type === "payment") {
       expect(op.asset.getCode()).toBe("EURC");
     }
-    const entries = db.rowsOf(schema.journalEntry);
+    const entries = db.journal();
     expect(entries).toHaveLength(2);
     expect(entries.every((e) => e.ccy === "EURC")).toBe(true);
   });
