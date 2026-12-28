@@ -27,6 +27,8 @@ export interface PayoutPolicy {
   /** Anchor accounts the hop may pay. Empty means it refuses every payout. */
   allowedDestinations: ReadonlySet<string>;
   usdcIssuer: string;
+  /** Asset code for the payout payment operation and journal currency (default `"USDC"`). */
+  assetCode?: string;
   /** Largest single payout, in the 7-decimal fixed point used throughout. */
   maxAmount: bigint;
 }
@@ -36,6 +38,7 @@ export class DuplicatePayoutError extends Error {}
 
 const UNIT = 10_000_000n;
 const DEFAULT_MAX_WHOLE_USDC = 5_000n;
+const DEFAULT_ASSET_CODE = "USDC";
 
 export function loadPayoutPolicy(env: NodeJS.ProcessEnv = process.env): PayoutPolicy {
   const issuer = env.PAYOUT_HOP_USDC_ISSUER;
@@ -51,7 +54,23 @@ export function loadPayoutPolicy(env: NodeJS.ProcessEnv = process.env): PayoutPo
   }
   const bad = destinations.find((a) => !StrKey.isValidEd25519PublicKey(a));
   if (bad) throw new Error(`payout-hop: "${bad}" in PAYOUT_HOP_ALLOWED_DESTINATIONS is not a G-address`);
-  return { allowedDestinations: new Set(destinations), usdcIssuer: issuer, maxAmount: loadMaxWhole(env) * UNIT };
+  return {
+    allowedDestinations: new Set(destinations),
+    usdcIssuer: issuer,
+    assetCode: loadAssetCode(env),
+    maxAmount: loadMaxWhole(env) * UNIT,
+  };
+}
+
+/** The payout asset code (1-12 alphanumerics). Unset keeps `"USDC"`. */
+function loadAssetCode(env: NodeJS.ProcessEnv): string {
+  const raw = env.PAYOUT_HOP_ASSET_CODE;
+  if (raw === undefined) return DEFAULT_ASSET_CODE;
+  const value = raw.trim();
+  if (!/^[A-Za-z0-9]{1,12}$/.test(value)) {
+    throw new Error(`payout-hop: PAYOUT_HOP_ASSET_CODE must be 1-12 alphanumeric characters, got "${raw}"`);
+  }
+  return value;
 }
 
 /** The per-payout cap in whole USDC. Unset keeps the default. */
@@ -134,6 +153,7 @@ export interface PayoutBooking {
   quoteId: string | null;
   amount: bigint;
   memo: string;
+  assetCode?: string;
 }
 
 /** `txBadSeq` -> `tx_bad_seq`, the spelling Horizon and the Stellar docs use for result codes. */
@@ -220,11 +240,12 @@ export async function forwardPayout(
     }
   }
 
+  const assetCode = policy.assetCode ?? DEFAULT_ASSET_CODE;
   let hash: string;
   let status: string;
   try {
     const account = await signer.loadSequenceAccount();
-    const usdc = new Asset("USDC", policy.usdcIssuer);
+    const payoutAsset = new Asset(assetCode, policy.usdcIssuer);
     const tx: Transaction = new TransactionBuilder(account, {
       fee: BASE_FEE,
       networkPassphrase: signer.networkPassphrase(),
@@ -233,7 +254,7 @@ export async function forwardPayout(
       .addOperation(
         Operation.payment({
           destination: args.toAnchorAccount,
-          asset: usdc,
+          asset: payoutAsset,
           amount: scaledToDecimalString(args.amount),
         }),
       )
@@ -263,6 +284,7 @@ export async function forwardPayout(
     quoteId,
     amount: args.amount,
     memo: args.memo,
+    assetCode,
   };
   try {
     await db.transaction(async (trx) => {
@@ -301,13 +323,14 @@ export async function bookPayout(trx: DbOrTx, booking: PayoutBooking): Promise<v
   // funds the payout booked against the payout-hop account (credit). Both legs go through
   // `recordJournalEntry` directly (not `recordDoubleEntry`, which opens its own transaction)
   // since this is already inside one.
+  const ccy = booking.assetCode ?? DEFAULT_ASSET_CODE;
   await recordJournalEntry(trx, {
     refType: "payout_hop",
     refId: booking.refId,
     account: "usdc_cash",
     debit: booking.amount,
     credit: 0n,
-    ccy: "USDC",
+    ccy,
   });
   await recordJournalEntry(trx, {
     refType: "payout_hop",
@@ -315,7 +338,7 @@ export async function bookPayout(trx: DbOrTx, booking: PayoutBooking): Promise<v
     account: "operator:payout_hop",
     debit: 0n,
     credit: booking.amount,
-    ccy: "USDC",
+    ccy,
   });
 }
 
