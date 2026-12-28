@@ -58,9 +58,8 @@ export class FranklinAdapter implements IssuerAdapter {
     await issuerApiRequest<void>(
       "FranklinAdapter.requestLienRelease",
       "DELETE",
-      `${this.baseUrl}/v1/liens/${encodeURIComponent(lienRef)}`,
+      `${this.baseUrl}/v1/liens/${encodeURIComponent(lienRef)}?assetCode=${encodeURIComponent(assetCode)}`,
       this.apiKey,
-      { assetCode },
     );
   }
 

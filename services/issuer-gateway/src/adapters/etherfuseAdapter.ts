@@ -58,9 +58,8 @@ export class EtherfuseAdapter implements IssuerAdapter {
     await issuerApiRequest<void>(
       "EtherfuseAdapter.requestLienRelease",
       "DELETE",
-      `${this.baseUrl}/v1/liens/${encodeURIComponent(lienRef)}`,
+      `${this.baseUrl}/v1/liens/${encodeURIComponent(lienRef)}?assetCode=${encodeURIComponent(assetCode)}`,
       this.apiKey,
-      { assetCode },
     );
   }
 
