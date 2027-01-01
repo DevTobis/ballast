@@ -24,6 +24,21 @@ pub struct Reserves {
     pub usdc: i128,
 }
 
+/// The SEP-40 types, in the shape a lending pool such as Blend's asks for a price.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Asset {
+    Stellar(Address),
+    Other(Symbol),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PriceData {
+    pub price: i128,
+    pub timestamp: u64,
+}
+
 #[contracttype]
 enum DataKey {
     ShareToken,
@@ -178,6 +193,30 @@ impl ReplayMarket {
     pub fn reserves(env: Env) -> Reserves {
         read_reserves(&env)
     }
+
+    /// SEP-40 `decimals`.
+    pub fn decimals(_env: Env) -> u32 {
+        7
+    }
+
+    /// SEP-40 `lastprice`: the spot price as it stands, which is the mistake the replay is about.
+    /// USDC is always one dollar.
+    pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
+        let Asset::Stellar(token) = asset else {
+            return None;
+        };
+        let price = if token == address(&env, &DataKey::ShareToken) {
+            spot(&read_reserves(&env))
+        } else if token == address(&env, &DataKey::Usdc) {
+            PRICE_SCALE
+        } else {
+            return None;
+        };
+        Some(PriceData {
+            price,
+            timestamp: env.ledger().timestamp(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +300,21 @@ mod test {
         let after = s.market.reserves();
         assert!(after.shares * after.usdc >= before.shares * before.usdc);
         assert!(s.usdc.balance(&s.trader) <= 9_540 * PRICE_SCALE);
+    }
+
+    #[test]
+    fn lastprice_repeats_whatever_the_market_says() {
+        let s = setup();
+        let last = |token: &Address| {
+            s.market
+                .lastprice(&Asset::Stellar(token.clone()))
+                .map(|data| data.price)
+        };
+        assert_eq!(last(&s.shares.address), Some(10_600_000));
+        s.market.buy(&s.trader, &(9_540 * PRICE_SCALE));
+        assert_eq!(last(&s.shares.address), Some(106 * PRICE_SCALE));
+        assert_eq!(last(&s.usdc.address), Some(PRICE_SCALE));
+        assert_eq!(last(&s.trader), None);
     }
 
     #[test]

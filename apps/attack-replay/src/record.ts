@@ -1,6 +1,6 @@
 import recorded from "../../../proofs/attack-replay.json";
 
-export type Lane = "market" | "naive" | "ballast" | "guard";
+export type Lane = "market" | "open" | "guarded" | "ballast" | "guard";
 export type Outcome = "paid" | "refused" | "traded" | "noted";
 export type GuardStatus = "Ok" | "Degraded" | "Halted";
 
@@ -9,7 +9,8 @@ export interface Readings {
   marketPrice: string;
   guardPrice: string;
   guardStatus: GuardStatus;
-  naiveUsdc: string;
+  openUsdc: string;
+  guardedUsdc: string;
   ballastUsdc: string;
 }
 
@@ -27,10 +28,10 @@ export interface Step {
 export interface ReplayRecord {
   startedAt: string;
   transactions: number;
-  contracts: Record<"priceGuard" | "creditLine" | "pledgeVault" | "thinMarket" | "naivePool", string>;
+  contracts: Record<"priceGuard" | "creditLine" | "pledgeVault" | "thinMarket" | "openPool" | "guardedPool", string>;
   amounts: Record<"pool" | "pledgedShares" | "honestPrice" | "pump", string>;
   steps: Step[];
-  final: { attackerUsdc: string; attackerDebtToBallast: string };
+  final: Record<"attackerUsdc" | "attackerDebtToBallast" | "attackerDebtToOpenPool" | "attackerDebtToGuardedPool", string>;
 }
 
 /** Written by scripts/attack-replay.mjs. Every figure on the page comes from here. */

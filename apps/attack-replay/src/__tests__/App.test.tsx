@@ -7,7 +7,8 @@ import { record, toNumber, txUrl } from "../record.ts";
 const stepIndex = (id: string) => record.steps.findIndex((s) => s.id === id);
 const goTo = (id: string) =>
   fireEvent.click(screen.getByRole("button", { name: new RegExp(`^Step ${stepIndex(id) + 1}:`) }));
-const naive = () => within(screen.getByRole("region", { name: "A lender that trusts one price" }));
+const open = () => within(screen.getByRole("region", { name: "Blend pool, one price" }));
+const guarded = () => within(screen.getByRole("region", { name: "Blend pool, asking Ballast" }));
 const ballast = () => within(screen.getByRole("region", { name: "Ballast" }));
 
 beforeEach(() => {
@@ -25,15 +26,22 @@ describe("the committed record", () => {
   it("shows the outcome the page describes", () => {
     const at = (id: string) => record.steps[stepIndex(id)].after;
     expect(toNumber(at("pump").marketPrice)).toBe(106);
-    expect(at("naive-borrow").naiveUsdc).toBe("0");
+    expect(toNumber(at("open-borrow").openUsdc)).toBe(1);
+    expect(at("blend-refuses").guardedUsdc).toBe(at("blend-honest").guardedUsdc);
     expect(at("ballast-refuses").guardStatus).toBe("Degraded");
     expect(at("ballast-refuses-again").guardStatus).toBe("Halted");
     expect(at("reopen").guardStatus).toBe("Ok");
+    expect(at("creep").guardStatus).toBe("Ok");
+    expect(at("creep-refused").guardStatus).toBe("Halted");
     expect(record.final.attackerDebtToBallast).toBe("0");
+    expect(record.final.attackerDebtToGuardedPool).toBe("0");
   });
 
-  it("never let Ballast use a price other than the honest one", () => {
-    for (const step of record.steps) expect(step.after.guardPrice).toBe(record.amounts.honestPrice);
+  it("never let Ballast use a price more than 1% from the honest one", () => {
+    const honest = toNumber(record.amounts.honestPrice);
+    for (const step of record.steps) {
+      expect(Math.abs(toNumber(step.after.guardPrice) / honest - 1)).toBeLessThan(0.01);
+    }
   });
 
   it("has a distinct transaction for every step", () => {
@@ -44,18 +52,21 @@ describe("the committed record", () => {
 });
 
 describe("the page", () => {
-  it("starts before the attack, with both lenders full", () => {
+  it("starts before the attack, with every lender full", () => {
     render(<App record={record} />);
-    expect(naive().getByText("100,000")).toBeTruthy();
-    expect(naive().getByText("The attacker has not asked yet.")).toBeTruthy();
+    expect(open().getByText("100,001")).toBeTruthy();
+    expect(open().getByText("The attacker has not asked yet.")).toBeTruthy();
+    expect(guarded().getByText("The attacker has not asked yet.")).toBeTruthy();
     expect(ballast().getByText("The attacker has not asked yet.")).toBeTruthy();
   });
 
-  it("shows one lender emptied and the other refusing", () => {
+  it("shows one lender emptied and the others refusing", () => {
     render(<App record={record} />);
-    goTo("ballast-refuses");
-    expect(naive().getByText("0")).toBeTruthy();
-    expect(naive().getByText("Paid out")).toBeTruthy();
+    goTo("blend-refuses");
+    expect(open().getByText("1")).toBeTruthy();
+    expect(open().getByText("Paid out")).toBeTruthy();
+    expect(guarded().getByText("100,500")).toBeTruthy();
+    expect(guarded().getByText("Refused")).toBeTruthy();
     expect(ballast().getByText("100,500")).toBeTruthy();
     expect(ballast().getByText("Refused")).toBeTruthy();
     expect(ballast().getByRole("link").getAttribute("href")).toBe(txUrl(record.steps[stepIndex("ballast-refuses")].hash));

@@ -14,7 +14,7 @@ in this skeleton pass.
 | `credit-line` | [Credit lines, draws, repayments, storage layout, and the margin state machine](credit-line/README.md) |
 | `exit-desk` | [RWA → USDC instant exit](exit-desk/README.md) |
 | `repo-dvp` | [Bilateral repo, atomic DvP, trade lifecycle, entry points and failure modes](repo-dvp/README.md) |
-| `replay-market`, `replay-naive-pool` | Test props for the [price attack replay](../FULL_ORBIT.md): a thin market, and a lender that trusts its price. Never part of a Ballast deployment |
+| `replay-market` | Test prop for the [price attack replay](../FULL_ORBIT.md): a thin market whose price is easy to move. Never part of a Ballast deployment |
 
 Every event these contracts publish (topics, payload order and types, emitter, consumers) is listed
 in [`EVENTS.md`](EVENTS.md). Payload order is a compatibility contract with `services/indexer` and

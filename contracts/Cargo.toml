@@ -12,7 +12,6 @@ members = [
     "ltv-view-wire-shape",
     "test-utils",
     "replay-market",
-    "replay-naive-pool",
 ]
 
 [workspace.package]

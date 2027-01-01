@@ -27,7 +27,8 @@ export function App({ record }: { record: ReplayRecord }) {
     ["Ballast price check", record.contracts.priceGuard],
     ["Ballast credit line", record.contracts.creditLine],
     ["Ballast collateral vault", record.contracts.pledgeVault],
-    ["One-price lender", record.contracts.naivePool],
+    ["Blend pool, one price", record.contracts.openPool],
+    ["Blend pool, asking Ballast", record.contracts.guardedPool],
     ["Thin market", record.contracts.thinMarket],
   ];
 
@@ -47,15 +48,15 @@ export function App({ record }: { record: ReplayRecord }) {
           <h1 className="text-[clamp(2.5rem,7.2vw,6.5rem)] font-bold uppercase leading-[0.88] tracking-[-0.055em]">
             One fake price.
             <br />
-            Two lenders.
+            Three lenders.
           </h1>
           <p className="max-w-[46ch] text-base leading-relaxed text-fg-dim">
             In February 2026 somebody faked one price on Stellar and{" "}
             <a className={`text-fg ${link}`} href={HALBORN} target="_blank" rel="noreferrer">
               borrowed about $10.2 million
             </a>{" "}
-            against it. We ran that kind of attack on testnet against two lenders. Same attacker, same collateral, same
-            request. Press play.
+            against it. We ran that kind of attack on testnet against three lenders, two of them running the drained pool's own code. Same attacker, same
+            collateral, same request. Press play.
           </p>
         </div>
 
@@ -63,7 +64,7 @@ export function App({ record }: { record: ReplayRecord }) {
 
         <section className="grid grid-cols-1 gap-x-10 gap-y-6 py-16 md:py-24 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
           <h2 className={heading}>Why Ballast said no</h2>
-          <div className="grid gap-px border border-line bg-line sm:grid-cols-3">
+          <div className="grid gap-px border border-line bg-line sm:grid-cols-2">
             <div className="bg-bg p-5">
               <h3 className="font-bold">One source lies</h3>
               <p className="mt-2 text-sm leading-relaxed text-fg-dim">
@@ -74,7 +75,14 @@ export function App({ record }: { record: ReplayRecord }) {
               <h3 className="font-bold">Both sources lie</h3>
               <p className="mt-2 text-sm leading-relaxed text-fg-dim">
                 Even with the fund's stolen key, a hundredfold jump is not believed. Lending shuts until a person reopens
-                it.
+                it, even after prices look normal.
+              </p>
+            </div>
+            <div className="bg-bg p-5">
+              <h3 className="font-bold">The lie grows slowly</h3>
+              <p className="mt-2 text-sm leading-relaxed text-fg-dim">
+                Small steps add up. More than 1% in a day shuts lending. Staying under that, our tests put the attacker 42
+                days away from a profit, holding both sources the whole time.
               </p>
             </div>
             <div className="bg-bg p-5">
@@ -83,6 +91,32 @@ export function App({ record }: { record: ReplayRecord }) {
                 Paying back always works, even in the middle of the attack. Only new loans stop.
               </p>
             </div>
+          </div>
+        </section>
+
+        <section className="grid grid-cols-1 gap-x-10 gap-y-6 border-t border-line py-16 md:py-24 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+          <h2 className={heading}>On the real night</h2>
+          <div>
+            <p className="max-w-[62ch] text-base leading-relaxed">
+              We also gave Ballast's price check the real trades in that Treasury token, from 23 January 2026 to the
+              attack on 22 February.
+            </p>
+            <dl className="mt-6 grid gap-px border border-line bg-line sm:grid-cols-3">
+              {[
+                ["Refused", "the real trade at $106.74 that made the theft possible"],
+                ["3 of 5,543", "honest trades before it paused lending"],
+                ["36 seconds", "until lending was open again, with nobody called"],
+              ].map(([figure, meaning]) => (
+                <div key={figure} className="flex flex-col-reverse justify-end bg-bg p-5">
+                  <dt className="mt-2 text-sm leading-relaxed text-fg-dim">{meaning}</dt>
+                  <dd className="text-2xl font-bold tracking-[-0.03em]">{figure}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-4 max-w-[62ch] text-sm leading-relaxed text-fg-dim">
+              The trades come from Stellar's public records. What the token was worth to its issuer is an estimate, worked
+              back from today's value and yearly rate.
+            </p>
           </div>
         </section>
 
@@ -109,7 +143,7 @@ export function App({ record }: { record: ReplayRecord }) {
                     <td className="px-4 py-2.5 tabular-nums text-fg-dim">{i + 1}</td>
                     <td className="px-4 py-2.5">{s.text}</td>
                     <td
-                      className={`px-4 py-2.5 capitalize ${s.id === "naive-borrow" ? "font-bold text-accent" : OUTCOME_CLASS[s.outcome]}`}
+                      className={`px-4 py-2.5 capitalize ${s.id === "open-borrow" ? "font-bold text-accent" : OUTCOME_CLASS[s.outcome]}`}
                     >
                       {s.outcome}
                     </td>
@@ -124,7 +158,7 @@ export function App({ record }: { record: ReplayRecord }) {
               </tbody>
             </table>
           </div>
-          <dl className="mt-6 grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-5">
+          <dl className="mt-6 grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
             {contracts.map(([name, id]) => (
               <div key={id}>
                 <dt className="text-xs text-fg-dim">{name}</dt>
@@ -144,8 +178,9 @@ export function App({ record }: { record: ReplayRecord }) {
             <ul className="mt-6 max-w-[60ch] space-y-3 text-sm leading-relaxed text-fg-dim">
               <li>Testnet only. The dollars and the fund shares are test tokens. Nothing here has been audited.</li>
               <li>
-                The one-price lender is a small stand-in we wrote. It is not YieldBlox's code. At an honest price it
-                turns this same request down.
+                Both Blend pools run Blend's unmodified code, the same as the pool that was drained, but they are our own
+                copies with our own settings. Blend's code is not at fault: what matters is the price a pool is told to
+                read. At the honest price the drained one turns this same request down.
               </li>
               <li>
                 The real attack moved an exchange's price with one tiny trade. Ours moves a small pool with{" "}

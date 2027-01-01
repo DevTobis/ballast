@@ -59,6 +59,7 @@ test("the script and the contract test use the same amounts", () => {
     [/const HONEST_PRICE = ([\d_]+)n/, /const HONEST_PRICE: i128 = ([\d_]+)/],
     [/const POOL = ([\d_]+)n/, /const POOL_USDC: i128 = ([\d_]+)/],
     [/const ATTACK_SHARES = ([\d_]+)n/, /const ATTACK_SHARES: i128 = ([\d_]+)/],
+    [/const CREEP = ([\d_]+)n/, /const CREEP_USDC: i128 = ([\d_]+)/],
     [/const PUMP = ([\d_]+)n/, /const PUMP_USDC: i128 = ([\d_]+)/],
   ];
   for (const [inScript, inRust] of pairs) {

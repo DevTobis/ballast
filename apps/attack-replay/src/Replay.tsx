@@ -10,9 +10,15 @@ const GUARD_SAYS: Record<GuardStatus, string> = {
   Halted: "Price moved too far. Shut until a person checks.",
 };
 
-/** The last thing this lender did for the attacker, up to `index`. */
-function verdict(steps: Step[], index: number, lane: "naive" | "ballast"): Step | undefined {
-  const asks = lane === "naive" ? ["naive-borrow"] : ["ballast-refuses", "ballast-refuses-again"];
+const ATTACKS = {
+  open: ["open-borrow"],
+  guarded: ["blend-refuses"],
+  ballast: ["ballast-refuses", "ballast-refuses-again", "creep-refused"],
+};
+
+/** The last answer this lender gave the attacker, up to `index`. */
+function verdict(steps: Step[], index: number, lane: keyof typeof ATTACKS): Step | undefined {
+  const asks = ATTACKS[lane];
   return steps
     .slice(0, index + 1)
     .filter((s) => asks.includes(s.id))
@@ -24,22 +30,21 @@ function Lender({
   note,
   left,
   start,
-  request,
   answer,
 }: {
   name: string;
   note: string;
   left: string;
   start: number;
-  request: string;
   answer?: Step;
 }) {
   const now = toNumber(left);
   const shown = useRollingNumber(now);
-  const empty = now === 0;
+  // Blend keeps the last dollar back, so an emptied pool still holds one.
+  const empty = now <= 1;
   return (
     <section aria-label={name} className="flex flex-col bg-bg-raised">
-      <header className="border-b border-line px-4 py-3">
+      <header className="border-b border-line px-4 py-3 lg:min-h-[5rem] xl:min-h-0">
         <h2 className="text-sm font-bold uppercase tracking-[0.06em]">{name}</h2>
         <p className="mt-1 text-xs text-fg-dim">{note}</p>
       </header>
@@ -47,7 +52,7 @@ function Lender({
         <p className="text-xs text-fg-dim">USDC left to lend</p>
         <data
           value={now}
-          className={`block text-[clamp(2.75rem,8.5vw,7rem)] font-bold leading-[0.95] tracking-[-0.05em] tabular-nums ${empty ? "text-accent" : ""}`}
+          className={`block text-[clamp(2.75rem,5.6vw,5.25rem)] font-bold leading-[0.95] tracking-[-0.05em] tabular-nums ${empty ? "text-accent" : ""}`}
         >
           {whole(shown)}
         </data>
@@ -66,7 +71,7 @@ function Lender({
               >
                 {answer.outcome === "refused" ? "Refused" : "Paid out"}
               </strong>
-              <span className="text-fg-dim">The attacker asked for {request}.</span>
+              <span className="text-fg-dim">The attacker asked for {answer.id === "creep-refused" ? "500" : "100,000"}.</span>
             </p>
             <a
               className="text-xs underline underline-offset-4 hover:text-fg-dim"
@@ -93,7 +98,7 @@ export function Replay({ record }: { record: ReplayRecord }) {
   const last = steps.length - 1;
   const step = steps[index];
   const { after } = step;
-  const request = whole(toNumber(record.amounts.pool));
+  const pool = toNumber(record.amounts.pool);
   const faked = toNumber(after.marketPrice) > 2 * toNumber(record.amounts.honestPrice);
 
   useEffect(() => {
@@ -140,9 +145,9 @@ export function Replay({ record }: { record: ReplayRecord }) {
         </div>
       </div>
 
-      <ol className="flex gap-px border-y border-line bg-line">
+      <ol className="grid grid-cols-10 gap-px border-y border-line bg-line lg:grid-cols-[repeat(20,minmax(0,1fr))]">
         {steps.map((s, i) => (
-          <li key={s.id} className="flex-1">
+          <li key={s.id}>
             <button
               type="button"
               onClick={() => go(i)}
@@ -168,21 +173,26 @@ export function Replay({ record }: { record: ReplayRecord }) {
         </div>
       </dl>
 
-      <div className="grid gap-px border-t border-line bg-line lg:grid-cols-2">
+      <div className="grid gap-px border-t border-line bg-line lg:grid-cols-3">
         <Lender
-          name="A lender that trusts one price"
-          note="Checks the borrower and the collateral. Believes the market."
-          left={after.naiveUsdc}
-          start={toNumber(steps[0].after.naiveUsdc)}
-          request={request}
-          answer={verdict(steps, index, "naive")}
+          name="Blend pool, one price"
+          note="Real Blend code. Reads its price from the thin market."
+          left={after.openUsdc}
+          start={pool}
+          answer={verdict(steps, index, "open")}
+        />
+        <Lender
+          name="Blend pool, asking Ballast"
+          note="Same code and settings. Reads Ballast's price check."
+          left={after.guardedUsdc}
+          start={pool + 1_000}
+          answer={verdict(steps, index, "guarded")}
         />
         <Lender
           name="Ballast"
-          note="Needs a second source to agree before it lends."
+          note="Our own lender. Needs a second source to agree."
           left={after.ballastUsdc}
-          start={toNumber(record.amounts.pool) + 1_000}
-          request={request}
+          start={pool + 1_000}
           answer={verdict(steps, index, "ballast")}
         />
       </div>

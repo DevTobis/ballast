@@ -1,7 +1,7 @@
 //! The price attack replay (`scripts/attack-replay.mjs`), run against the real PriceGuard,
-//! CreditLine and PledgeVault next to a lender that trusts one market price.
+//! CreditLine and PledgeVault. The live run also attacks two real Blend pools, which needs Blend's
+//! own contract code; here `lastprice`, the function a Blend pool calls, stands for them.
 //!
-//! The same attacker brings the same shares, asks for the same amount and moves the same market.
 //! Amounts match the script's, so a change here that breaks the story breaks it there too.
 
 use ballast_common::{
@@ -11,9 +11,8 @@ use ballast_common::{
 };
 use ballast_credit_line::{CreditLine, CreditLineClient};
 use ballast_pledge_vault::{PledgeVault, PledgeVaultClient};
-use ballast_price_guard::{PriceGuard, PriceGuardClient};
+use ballast_price_guard::{Asset, PriceGuard, PriceGuardClient};
 use ballast_replay_market::{ReplayMarket, ReplayMarketClient};
-use ballast_replay_naive_pool::{ReplayNaivePool, ReplayNaivePoolClient};
 use ballast_test_utils::{
     mock_price_guard::{MockPriceGuard, MockPriceGuardClient},
     mock_token::{MockToken, MockTokenClient},
@@ -29,6 +28,8 @@ const FAKE_PRICE: i128 = 106 * PRICE_SCALE;
 const POOL_USDC: i128 = 100_000 * PRICE_SCALE;
 const ATTACK_SHARES: i128 = 1_500 * PRICE_SCALE;
 const PUMP_USDC: i128 = 9_540 * PRICE_SCALE;
+/// Each of these moves the market by about 0.6%.
+const CREEP_USDC: i128 = 31_700_000;
 
 struct World {
     env: Env,
@@ -36,7 +37,6 @@ struct World {
     credit: CreditLineClient<'static>,
     vault: PledgeVaultClient<'static>,
     market: ReplayMarketClient<'static>,
-    pool: ReplayNaivePoolClient<'static>,
     usdc: MockTokenClient<'static>,
     shares: MockTokenClient<'static>,
     publisher: Address,
@@ -96,15 +96,33 @@ impl World {
         });
     }
 
-    fn attacker_asks_ballast(&self) -> bool {
+    /// What a Blend pool gets when it asks the guard for a price. Without one it cannot lend.
+    fn price_for_blend(&self) -> Option<i128> {
+        self.guard
+            .lastprice(&Asset::Stellar(self.shares.address.clone()))
+            .map(|data| data.price)
+    }
+
+    /// Both sources say `value`, through the market relay and the fund's own key.
+    fn both_say(&self, value: i128) {
+        self.guard.publish_source(
+            &self.publisher,
+            &self.shares.address,
+            &Symbol::new(&self.env, "market"),
+            &value,
+            &self.now(),
+        );
+        self.publish_nav(value);
+    }
+
+    fn attacker_draws(&self, amount: i128) -> bool {
         self.credit
-            .try_draw(
-                &self.attacker,
-                &self.attacker_line,
-                &POOL_USDC,
-                &self.attacker,
-            )
+            .try_draw(&self.attacker, &self.attacker_line, &amount, &self.attacker)
             .is_ok()
+    }
+
+    fn attacker_asks_ballast(&self) -> bool {
+        self.attacker_draws(POOL_USDC)
     }
 
     fn honest_draws(&self, usdc: i128) -> bool {
@@ -139,13 +157,6 @@ fn world() -> World {
         &env,
         &env.register(ReplayMarket, (&shares.address, &usdc.address)),
     );
-    let pool = ReplayNaivePoolClient::new(
-        &env,
-        &env.register(
-            ReplayNaivePool,
-            (&market.address, &shares.address, &usdc.address, 7_500u32),
-        ),
-    );
 
     let [admin, pauser, keeper, publisher, risk, lender, attacker, honest] =
         core::array::from_fn(|_| Address::generate(&env));
@@ -154,13 +165,8 @@ fn world() -> World {
     vault.initialize(&admin, &pauser, &keeper, &publisher, &risk);
 
     let nav_key = SigningKey::from_bytes(&[7u8; 32]);
-    guard.configure_asset(&admin, &shares.address, &50, &100, &86_400, &100, &46_800);
-    guard.configure_source(
-        &admin,
-        &shares.address,
-        &Symbol::new(&env, "market"),
-        &true,
-    );
+    guard.configure_asset(&admin, &shares.address, &100, &100, &86_400, &100, &46_800);
+    guard.configure_source(&admin, &shares.address, &Symbol::new(&env, "market"), &true);
     guard.configure_issuer_key(
         &admin,
         &shares.address,
@@ -188,12 +194,11 @@ fn world() -> World {
     credit.set_vault(&admin, &vault.address);
 
     usdc.mint(&lender, &(300_000 * PRICE_SCALE));
-    usdc.mint(&attacker, &PUMP_USDC);
+    usdc.mint(&attacker, &(PUMP_USDC + 2 * CREEP_USDC));
     shares.mint(&lender, &(1_000 * PRICE_SCALE));
     shares.mint(&attacker, &(2 * ATTACK_SHARES));
     shares.mint(&honest, &(2_000 * PRICE_SCALE));
     market.seed(&lender, &(1_000 * PRICE_SCALE), &(1_060 * PRICE_SCALE));
-    pool.fund(&lender, &POOL_USDC);
 
     let open = |borrower: &Address, limit: i128, pledge: i128| {
         let line = credit.open(
@@ -219,7 +224,6 @@ fn world() -> World {
         credit,
         vault,
         market,
-        pool,
         usdc,
         shares,
         publisher,
@@ -239,19 +243,17 @@ fn world() -> World {
 }
 
 #[test]
-fn one_faked_market_empties_the_naive_pool_and_gets_nothing_from_ballast() {
+fn one_faked_market_gets_nothing_from_ballast() {
     let w = world();
+    assert_eq!(w.price_for_blend(), Some(HONEST_PRICE));
     w.pump();
-
-    w.pool.borrow(&w.attacker, &ATTACK_SHARES, &POOL_USDC);
-    assert_eq!(w.pool.available(), 0);
-    assert_eq!(w.usdc.balance(&w.attacker), POOL_USDC);
 
     let held = w.usdc.balance(&w.credit.address);
     w.relay_market();
     let guarded = w.guard.guarded_price(&w.shares.address);
     assert_eq!(guarded.status, PriceStatus::Degraded);
     assert_eq!(guarded.value, HONEST_PRICE);
+    assert_eq!(w.price_for_blend(), None);
     assert!(!w.attacker_asks_ballast());
     assert_eq!(w.usdc.balance(&w.credit.address), held);
     assert_eq!(w.credit.debt_of(&w.attacker_line), 0);
@@ -298,6 +300,7 @@ fn both_sources_faked_halts_the_price_until_a_person_reopens_it() {
     w.relay_market();
     w.publish_nav(HONEST_PRICE);
     assert_eq!(w.status(), PriceStatus::Halted);
+    assert_eq!(w.price_for_blend(), None);
     assert!(!w.honest_draws(100));
 
     w.guard.confirm_halt_cleared(&w.risk, &w.shares.address);
@@ -354,4 +357,39 @@ fn a_single_faked_market_recovers_without_a_person() {
     w.relay_market();
     assert_eq!(w.status(), PriceStatus::Ok);
     assert!(w.honest_draws(100));
+}
+
+/// An attacker who holds both sources and is patient: small steps, each inside the daily limit.
+#[test]
+fn creeping_up_in_small_steps_is_caught_within_the_day() {
+    let w = world();
+    for expected in [PriceStatus::Ok, PriceStatus::Halted] {
+        w.tick();
+        w.market.buy(&w.attacker, &CREEP_USDC);
+        w.relay_market();
+        w.publish_nav(w.market.price());
+        assert_eq!(w.status(), expected);
+    }
+    // 500 is well inside what these shares can borrow at the honest price, so only the halt stops it.
+    assert!(!w.attacker_draws(500 * PRICE_SCALE));
+}
+
+/// The limit of that rule, stated as a number. Somebody who holds both sources can still move the
+/// price just under 1% a day, and wins once a loan is worth more than the collateral left behind.
+#[test]
+fn creeping_just_under_the_limit_takes_more_than_a_month_to_pay_off() {
+    let w = world();
+    let worth = ATTACK_SHARES * HONEST_PRICE / PRICE_SCALE;
+    let mut price = HONEST_PRICE;
+    let mut days = 0;
+    while !w.attacker_draws(worth) {
+        w.env.ledger().with_mut(|l| l.timestamp += 86_400);
+        price += price / 101;
+        w.both_say(price);
+        assert_eq!(w.status(), PriceStatus::Ok, "day {days}");
+        days += 1;
+        assert!(days < 365, "never paid off");
+    }
+    std::println!("creeping under the limit paid off after {days} days");
+    assert!(days > 30, "paid off after only {days} days");
 }

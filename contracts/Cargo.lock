@@ -220,7 +220,6 @@ dependencies = [
  "ballast-pledge-vault",
  "ballast-price-guard",
  "ballast-replay-market",
- "ballast-replay-naive-pool",
  "ballast-test-utils",
  "ed25519-dalek",
  "soroban-sdk",
@@ -257,16 +256,6 @@ name = "ballast-replay-market"
 version = "0.1.0"
 dependencies = [
  "ballast-common",
- "ballast-test-utils",
- "soroban-sdk",
-]
-
-[[package]]
-name = "ballast-replay-naive-pool"
-version = "0.1.0"
-dependencies = [
- "ballast-common",
- "ballast-replay-market",
  "ballast-test-utils",
  "soroban-sdk",
 ]

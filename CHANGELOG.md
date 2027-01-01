@@ -6,10 +6,11 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
 ## [Unreleased]
 
 ### Added
-- Price attack replay: `scripts/attack-replay.mjs` fakes a price on testnet and asks a one-price lender and Ballast for
-  the same loan, `apps/attack-replay` shows the recorded run side by side, and
-  `contracts/integration-tests/tests/attack_replay.rs` runs the same story against the real contracts. Two test-prop
-  contracts, `replay-market` and `replay-naive-pool`, exist only for this. See `FULL_ORBIT.md`.
+- Price attack replay: `scripts/attack-replay.mjs` fakes a price on testnet and asks Ballast and two Blend pools for the
+  same loan, one pool reading a thin market and the other reading `price-guard`. `apps/attack-replay` shows the recorded
+  run, `contracts/integration-tests/tests/attack_replay.rs` tells the same story against the real contracts, and
+  `real_trades.rs` gives `price-guard` every real USTRY trade of the month before the February 2026 attack. One test-prop
+  contract, `replay-market`, exists only for this. See `FULL_ORBIT.md`.
 - Webhook deliveries can carry one `v1` signature per secret, so a signing secret can be rotated without dropping any:
   `signWebhook` takes a list of secrets and `verifyWebhook` accepts any matching `v1` (#876). The route that starts a
   rotation is not included. Needs database migration `0018`.

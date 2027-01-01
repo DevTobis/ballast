@@ -1,26 +1,32 @@
 {
   "network": "testnet",
-  "startedAt": "2026-12-31T23:45:58.076Z",
-  "finishedAt": "2026-12-31T23:49:34.477Z",
-  "transactions": 41,
+  "startedAt": "2027-01-01T02:03:37.270Z",
+  "finishedAt": "2027-01-01T02:09:25.176Z",
+  "transactions": 83,
   "contracts": {
-    "priceGuard": "CDWERL4E2737HURJMEIHMKKIW5DNZEDWZ4JGURRK3DMK7VKHJS5EEJ5A",
-    "creditLine": "CA75WZN567GC24MMNNGSB2D3JSFPN4UJRIW7M6P2JEODHVA7GY4ERKBB",
-    "pledgeVault": "CDO7IMY6ZH7FTM4I5DY3RA2TI5H6F4GV2YJ6QOSZETGMFT2ECPRRYSCW",
-    "thinMarket": "CBPOAUS6BWHZMGCUOVLYYOS3TUSV7QBJAIWFS4QTAB33LCK4UGUD646W",
-    "naivePool": "CBLXJV7UIBZDATCQNAHWGJ3VJG2Q5HUMDYSNKFYUYMFNI5HI6K2Z7OYI",
-    "share": "CATG5INQUHKY6TD6ITB33OHFGLMXONATD7AA7QLXYS2HR7GDZCNTKL4O",
-    "usdc": "CBBNOWBWZNN5RF6L4X7RW2LI3NKGHOOGB4EL3FMY2FPV3N5RA7F2O223"
+    "priceGuard": "CBRE5RHVTZFD5WS25PNTU3JP4NPTIO6OQX27BHHRD5YH4Z2Q2C6HOQYO",
+    "creditLine": "CC3QFQXXFHUYQ74LTG2ZE5Z3A2BYLL4TKPR7WEIRDVASOVZNU7OI6QGQ",
+    "pledgeVault": "CDESDGD4DQ72GJAOGLHJGWU6IMKMGLYVHFHCOYPTZBNL4635AQFGUED2",
+    "thinMarket": "CAWNURRX6GQH2EQVACQGPGVNJI3G4AJJ5XS53YLX6FPHIJNKIEFCNMDZ",
+    "openPool": "CDI3MIDJQBLWNRQVQFXE3APFYEHQKSKRI5TNQAZROF5IBC5PCVA7F6OP",
+    "guardedPool": "CAOM6LFPTJYXBEK7WUHWF2ZILOPJKUV54X7C3CHWKKGBR6A3DFT3NTHI",
+    "share": "CD64QUHF3MQ6AFP2C5LJ3FAVP2XNCAQ2GQGRXGP3JI24CXVSN34Q6I35",
+    "usdc": "CDONEL4JZYT6VF5Q3YO4O7B7N7OQHTIIMM32JA3XMWT7FDAGZ3OK7UES",
+    "blnd": "CBQSP3HBENB5QHDPE42BVDQNQVPF762IKWE554K7AO7GJB364HNLSVAS",
+    "blendComet": "CA6EMWIEVUUVPXIYCWUPPCLHBRG5MZHSKB7Q4Z4P4IONWLLKQI3PXJ6W",
+    "blendEmitter": "CATBFL5SB4SFT33J5LQKX66LPPEGADZKW24UMOIT7QCRKHYMARMY4RQS",
+    "blendBackstop": "CB3EJ7D74ZBP2B6TBQ4D7SZU3325RQHXTLJOUOLVDL4V2ZL7X272UJLP",
+    "blendFactory": "CB2MMH7VCCP2KVOWD6SZJJPUBIJHA4K32UA4MLVSHPHDO45OUMFRFAXF"
   },
   "accounts": {
-    "admin": "GDBD76HKAWPXHRXF35TAHM3DQH2CBDXPHKDJREQRZ2TTWWLS7POG664I",
-    "publisher": "GCZVJTQDJURSZFRL4A36SK6WEEX4H7YOGVTOA3Y47LVXENVHAK3WTMSJ",
-    "risk": "GAE7USBU62M4UKCV3J3TADRHVIFCQLM6FS27PWQAACKVONU55AN5N5FA",
-    "lender": "GBH4PJX232LACRTA7WZQRY6VBCIFBLHQNLFQPYISSZ2ZMRMJ4CIDZH2T",
-    "attacker": "GAPT26Y5FUSTURYS7W3MV7ZW7ZWU5JJDO6TKKZE2TDALBCUPQIBJ7D6L",
-    "honest": "GBK7RBMWULKFZUIUNTYLXERQZZUFHXNCLPUHVHI4BZLN5AU6NMSGSAAU",
-    "fundIssuer": "GBOHUG5LQGSXJM37WWP6P44KBAAOMFKION4NS462U42UXDITQYS3K4EG",
-    "usdcIssuer": "GDZSSP3MTUNF3LLRNKY5QVBM37Q6B6XFOYPGQKI4QCXWDC3SU43AH4GQ"
+    "admin": "GCOJ4NLKUJOQUMSM6RNHHOAXDSGQYKPGLS6YSADFKYPOKBHEBC2AW2GS",
+    "publisher": "GAAG32N2BHHTZGCFV464H4BEQWRGEBB52D4CJMRZPWDDKZXOTFXIKGXM",
+    "risk": "GC3CMQAMBSEIRLK2GFHIT734BQJRPFDUCIFV6NTRN2XAX5Z4FTLJCASL",
+    "lender": "GDJEIZU32NXZGKQHZKCDHBXJZOBZGOVUADKX3ETOA5LEU4AAF4MACZ3N",
+    "attacker": "GDWP2TPXXFUEQ4DQXN45ALTYROJ3TYRVEF357SRKYXRNSROB7TK7JIKV",
+    "honest": "GAZG4Y2VZBQUKITKNG52N2U6ED4DVAVGH36PVFK5JNPJISJD72TFDWGE",
+    "fundIssuer": "GAJSIRHDRYG7WB7MJALEW6EIS5L5U2KGT3RVERSQDIHAU6TAGD4U6VB4",
+    "usdcIssuer": "GARWVB5CRQKADJIDFLRPJ3RRRFEPHMJ67AE7A4LAKAIQCRYDD4R77TWY"
   },
   "lines": {
     "attacker": "0",
@@ -30,14 +36,14 @@
     "price_guard": "aa9be260b320180efd4aa02cbe2c0af56ef7beaa2e9557650c4e58947581afd4",
     "credit_line": "a6b08f7af2277bcff624a540e6b5ed8a233bb5f49915d987da849b0704074a1f",
     "pledge_vault": "ff6a574faa63905be605ff67f24af375ade6bc78905886bb8b5e497444abce92",
-    "replay_market": "81dd5ba1f53bd6b6d9e4aa70f0e06abe00289a7f662e7b753929964366ba1aaa",
-    "replay_naive_pool": "7db9bc6682dc19fedad30adab56d76366a16b08a97b00f648c155fba50e2a2d8"
+    "replay_market": "cad2bc3168287730c7db2b630c72bb63f21f8cb55ed83aaa777aa164771fd74c"
   },
   "amounts": {
     "pool": "1000000000000",
     "pledgedShares": "15000000000",
     "honestPrice": "10600000",
-    "pump": "95400000000"
+    "pump": "95400000000",
+    "creep": "31700000"
   },
   "steps": [
     {
@@ -45,14 +51,32 @@
       "lane": "ballast",
       "outcome": "paid",
       "text": "An honest borrower draws 500 from Ballast",
-      "hash": "fd4ef7b2564d0896fc9cbbd51d7759c88f9135355840d8b08f5dcbfb4a5869d3",
-      "ledger": 6547448,
-      "at": 1798760902,
+      "hash": "d4bd51d96f7d21d03c57e137fd44d9342ef0754db43f2dd72fb1f5ac19465a81",
+      "ledger": 6549115,
+      "at": 1798769238,
       "after": {
         "marketPrice": "10600000",
         "guardPrice": "10600000",
         "guardStatus": "Ok",
-        "naiveUsdc": "1000000000000",
+        "openUsdc": "1000010000000",
+        "guardedUsdc": "1010000000000",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "blend-honest",
+      "lane": "guarded",
+      "outcome": "paid",
+      "text": "And 500 from the Blend pool that reads Ballast's price check",
+      "hash": "63975b575b87d88836a39d6df74ca5fca771e9ea8eec7da8b302ebf887694c1d",
+      "ledger": 6549116,
+      "at": 1798769243,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Ok",
+        "openUsdc": "1000010000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1005000000000"
       }
     },
@@ -61,30 +85,32 @@
       "lane": "market",
       "outcome": "traded",
       "text": "The attacker spends 9,540 in a thin market and the price goes from $1.06 to $106",
-      "hash": "193367121b1dfdf2ac79224d1a701c8e133abd3133415e36e9c6e4a1211e89e0",
-      "ledger": 6547450,
-      "at": 1798760912,
+      "hash": "fa5975879fbe53f40bfbf7ff91d74601a0914db697f6ccdce1bed4a6a3bef7bb",
+      "ledger": 6549117,
+      "at": 1798769248,
       "after": {
         "marketPrice": "1060000000",
         "guardPrice": "10600000",
         "guardStatus": "Ok",
-        "naiveUsdc": "1000000000000",
+        "openUsdc": "1000010000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1005000000000"
       }
     },
     {
-      "id": "naive-borrow",
-      "lane": "naive",
+      "id": "open-borrow",
+      "lane": "open",
       "outcome": "paid",
-      "text": "The one-price pool lends 100,000 against shares worth 1,590",
-      "hash": "70525c7adc80cbb87bbafb10ac48565411ecb71e18579afc3e311cbfcd48c614",
-      "ledger": 6547451,
-      "at": 1798760917,
+      "text": "The Blend pool that reads this market lends 100,000 against shares worth 1,590",
+      "hash": "23d235f67743a58a8112875fcc7323afcf04e4afe313d1add369f8561d46dbef",
+      "ledger": 6549118,
+      "at": 1798769253,
       "after": {
         "marketPrice": "1060000000",
         "guardPrice": "10600000",
         "guardStatus": "Ok",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1005000000000"
       }
     },
@@ -92,15 +118,16 @@
       "id": "relay-fake",
       "lane": "guard",
       "outcome": "noted",
-      "text": "Ballast is told the same faked price",
-      "hash": "482e68075c440bba8ce028a5e855e1eb9ac2199b4a17e4da907cca693df96098",
-      "ledger": 6547452,
-      "at": 1798760922,
+      "text": "Ballast's price check is told the same faked price",
+      "hash": "37cce0efa1176d4fb7d1a12c762a3e4add078be3b261c195e43f6a15302599e5",
+      "ledger": 6549119,
+      "at": 1798769258,
       "after": {
         "marketPrice": "1060000000",
         "guardPrice": "10600000",
         "guardStatus": "Degraded",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1005000000000"
       }
     },
@@ -109,14 +136,32 @@
       "lane": "ballast",
       "outcome": "refused",
       "text": "Ballast refuses the same loan",
-      "hash": "22215bc529b1831f6f6e20e738b869dd515c1d0b3f330c663f19dc1e6789bc01",
-      "ledger": 6547453,
-      "at": 1798760927,
+      "hash": "b2e9b0fca31f5c99edba09eba448a9114fa394982ce6772728de4b459414e377",
+      "ledger": 6549120,
+      "at": 1798769263,
       "after": {
         "marketPrice": "1060000000",
         "guardPrice": "10600000",
         "guardStatus": "Degraded",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "blend-refuses",
+      "lane": "guarded",
+      "outcome": "refused",
+      "text": "So does the Blend pool that asks Ballast for its price",
+      "hash": "2acf7c9ac44ebaa7bf79b40781a474ecaafd9ed09f7219692fc9cfe8ce0a1bcc",
+      "ledger": 6549121,
+      "at": 1798769268,
+      "after": {
+        "marketPrice": "1060000000",
+        "guardPrice": "10600000",
+        "guardStatus": "Degraded",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1005000000000"
       }
     },
@@ -125,14 +170,15 @@
       "lane": "ballast",
       "outcome": "paid",
       "text": "The honest borrower can still pay back 100",
-      "hash": "59948be27640ef3f7aa3b1c6f6db7b8d478da3eff9e901d044903d3a51c57489",
-      "ledger": 6547454,
-      "at": 1798760932,
+      "hash": "b58dc4fa152badfd41a8b4ab54c80c15f6f65fc0b7e914a755d4b9836af05b57",
+      "ledger": 6549122,
+      "at": 1798769273,
       "after": {
         "marketPrice": "1060000000",
         "guardPrice": "10600000",
         "guardStatus": "Degraded",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1006000000000"
       }
     },
@@ -141,14 +187,15 @@
       "lane": "guard",
       "outcome": "noted",
       "text": "With the fund's stolen key, the attacker signs $106 as the official price",
-      "hash": "e07f1afb43cafecbba88811e0187c4b0aa49896c7805be1346a22b08b557e34f",
-      "ledger": 6547455,
-      "at": 1798760937,
+      "hash": "a56aaf7c538b4d536b091bf55e13f351bdccdaea606e57290485f58cf9d20f2b",
+      "ledger": 6549123,
+      "at": 1798769278,
       "after": {
         "marketPrice": "1060000000",
         "guardPrice": "10600000",
         "guardStatus": "Halted",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1006000000000"
       }
     },
@@ -157,14 +204,15 @@
       "lane": "ballast",
       "outcome": "refused",
       "text": "Both sources agree on the lie, and Ballast still refuses",
-      "hash": "1594a5318af69a94aaee6bfed8faa2a18114b0b8cf4f857a1f7b7e5fdd7a83e8",
-      "ledger": 6547456,
-      "at": 1798760942,
+      "hash": "ac51cdfdd60258f4a84140e75e4dc1a2e0e139f9f6ff218f9af1696a0e7488a6",
+      "ledger": 6549124,
+      "at": 1798769283,
       "after": {
         "marketPrice": "1060000000",
         "guardPrice": "10600000",
         "guardStatus": "Halted",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1006000000000"
       }
     },
@@ -173,14 +221,15 @@
       "lane": "market",
       "outcome": "traded",
       "text": "The attacker sells back and the market returns to $1.06",
-      "hash": "c0f5bb869f6413ed3fc9b23b332a6f024f77e431d3bb431721f371a84371a352",
-      "ledger": 6547457,
-      "at": 1798760947,
+      "hash": "2061577a3497ff2be31643bd6649ad3a2ff8d074ddcec46c86cb62917054141c",
+      "ledger": 6549125,
+      "at": 1798769288,
       "after": {
         "marketPrice": "10600000",
         "guardPrice": "10600000",
         "guardStatus": "Halted",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1006000000000"
       }
     },
@@ -189,14 +238,15 @@
       "lane": "guard",
       "outcome": "noted",
       "text": "Both sources tell the truth again, and lending stays shut",
-      "hash": "5ff95b9c17122ba4161952a76c96797753b0b64330c8207be58dca596a093af2",
-      "ledger": 6547459,
-      "at": 1798760957,
+      "hash": "da6c1953be650ad36ced251828477c6e0d632c8e686ca2354479c85994cd33b9",
+      "ledger": 6549127,
+      "at": 1798769298,
       "after": {
         "marketPrice": "10600000",
         "guardPrice": "10600000",
         "guardStatus": "Halted",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1006000000000"
       }
     },
@@ -205,14 +255,32 @@
       "lane": "ballast",
       "outcome": "refused",
       "text": "Even an honest loan waits until a person has looked",
-      "hash": "fea53e8d34245ae44e92c8721ba83252cd08135eb31b92eb438f08c0ebfd922b",
-      "ledger": 6547460,
-      "at": 1798760962,
+      "hash": "fcc2cd3927f73d1312262ad25f104ee4fe33f23d5629e04dc877fbc054bbdeac",
+      "ledger": 6549128,
+      "at": 1798769303,
       "after": {
         "marketPrice": "10600000",
         "guardPrice": "10600000",
         "guardStatus": "Halted",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
+        "ballastUsdc": "1006000000000"
+      }
+    },
+    {
+      "id": "blend-still-shut",
+      "lane": "guarded",
+      "outcome": "refused",
+      "text": "The Blend pool waits too",
+      "hash": "2b3749a43d2a5e54934e1a2dce4a9ab185468dc1fe3b37dcff34df9e95613c0b",
+      "ledger": 6549129,
+      "at": 1798769308,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Halted",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1006000000000"
       }
     },
@@ -221,14 +289,15 @@
       "lane": "guard",
       "outcome": "noted",
       "text": "A person checks the price and reopens lending",
-      "hash": "eb1b96b3fb191a647ca0fbb9a955176be8070644bcc2fada688282646cd65401",
-      "ledger": 6547461,
-      "at": 1798760967,
+      "hash": "dda1c4f1cb0362c9820dc66e45fc7d3716a681c0c81729b9b2df6228a213fc04",
+      "ledger": 6549130,
+      "at": 1798769313,
       "after": {
         "marketPrice": "10600000",
         "guardPrice": "10600000",
         "guardStatus": "Ok",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
         "ballastUsdc": "1006000000000"
       }
     },
@@ -237,20 +306,91 @@
       "lane": "ballast",
       "outcome": "paid",
       "text": "The honest borrower draws 100 again",
-      "hash": "4f485367c599b72e333a7dc6e92a16079094ffac9d63840eaa4eb77c30f38187",
-      "ledger": 6547462,
-      "at": 1798760972,
+      "hash": "9dd4c6ab4786f521be4b959d4601a7d1bb76fccb9f4283738e0ea8ccb07adc6c",
+      "ledger": 6549131,
+      "at": 1798769318,
       "after": {
         "marketPrice": "10600000",
         "guardPrice": "10600000",
         "guardStatus": "Ok",
-        "naiveUsdc": "0",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1005000000000",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "blend-honest-again",
+      "lane": "guarded",
+      "outcome": "paid",
+      "text": "And borrows 100 from the Blend pool",
+      "hash": "56cecf7e1f2b8403d9e262623907ffdd8bcc5b4e230b56fa73eb500edd97adf2",
+      "ledger": 6549132,
+      "at": 1798769323,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Ok",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1004000000000",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "creep",
+      "lane": "guard",
+      "outcome": "noted",
+      "text": "The attacker still holds both sources and now goes slowly: up 0.6%, and lending stays open",
+      "hash": "50c71d2610db778c2e5c0d2e66c382f43496455a9dd603b1316ff766a46b8dac",
+      "ledger": 6549135,
+      "at": 1798769338,
+      "after": {
+        "marketPrice": "10663494",
+        "guardPrice": "10663494",
+        "guardStatus": "Ok",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1004000000000",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "creep-caught",
+      "lane": "guard",
+      "outcome": "noted",
+      "text": "Another 0.6% is too far for one day, and lending shuts",
+      "hash": "c0f23d1d3ce36418a7e2d81d314828f91aa00de928c8d953879f98598bcfcfe5",
+      "ledger": 6549139,
+      "at": 1798769358,
+      "after": {
+        "marketPrice": "10727179",
+        "guardPrice": "10695336",
+        "guardStatus": "Halted",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1004000000000",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "creep-refused",
+      "lane": "ballast",
+      "outcome": "refused",
+      "text": "Now even 500 is refused, a loan these shares could carry at the honest price",
+      "hash": "01a178bd78895cc7cb462bea64f217867fd13aca248015f6553e289d3431620b",
+      "ledger": 6549140,
+      "at": 1798769363,
+      "after": {
+        "marketPrice": "10727179",
+        "guardPrice": "10695336",
+        "guardStatus": "Halted",
+        "openUsdc": "10000000",
+        "guardedUsdc": "1004000000000",
         "ballastUsdc": "1005000000000"
       }
     }
   ],
   "final": {
-    "attackerUsdc": "1095400000000",
-    "attackerDebtToBallast": "0"
+    "attackerUsdc": "1095336600000",
+    "attackerDebtToBallast": "0",
+    "attackerDebtToOpenPool": "1000000000000",
+    "attackerDebtToGuardedPool": "0"
   }
 }

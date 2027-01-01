@@ -2,8 +2,9 @@
 
 Ballast is a pre-audit collateral and liquidity network on Stellar testnet. The collateral rail, instant exit, and intraday repo flows run end to end with six Soroban contracts, eight services, PostgreSQL, and a web console. See [what was deployed and tested](./TESTNET_DEPLOYMENT.md) and [how the system fits together](./ARCHITECTURE.md).
 
-**Stellar Hacks: Full Orbit entry:** [Second Source](FULL_ORBIT.md) fakes a price on testnet and asks two lenders for the
-same loan. One is emptied. Ballast refuses. Check it with `pnpm install && pnpm replay:verify`.
+**Stellar Hacks: Full Orbit entry:** [Second Source](FULL_ORBIT.md) fakes a price on testnet and asks three lenders
+for the same loan. A real Blend pool is emptied. Ballast refuses, and so does a second Blend pool that asks Ballast for its
+price. [Step through it](https://devtobis.github.io/ballast/), or check it with `pnpm install && pnpm replay:verify`.
 
 Ballast is designed to help Stellar anchors and fintechs use tokenized Treasuries as working capital. The [product requirements document](./PRD.md) covers the design and build plan.
 
