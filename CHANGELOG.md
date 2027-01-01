@@ -94,6 +94,8 @@ Ballast is pre-audit, testnet-only software and has no tagged releases yet; entr
   left out, and the count and reasons are logged at every load. On the OFAC files of 2026-12-17 this
   recovers 881 of 943 dropped names and cuts the listings with no screened name from 119 to 3.
 ### Fixed
+- `decimalStringToScaled` throws on malformed input instead of guessing, so a broken issuer response such as `"1.2.3"`
+  or `"."` is no longer recorded as a price of 1.2 or 0 (#417).
 - `RepoDvP::call_margin` and `default_close` now check that the `keeper` argument is the stored keeper
   (#844); before, any address that also signed was accepted. A mismatch panics with
   `repo-dvp: keeper argument mismatch`. The keeper's own flow is unchanged.

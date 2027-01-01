@@ -28,15 +28,15 @@ a declared dependency of `services/indexer` and `services/issuer-gateway`.
 
 ## Build and test
 
-`pnpm --filter @ballast/domain-types build`, `typecheck` and `test`. There are no tests yet; vitest
-runs with `--passWithNoTests`.
+`pnpm --filter @ballast/domain-types build`, `typecheck` and `test`.
 
 ## Gotchas
 
 - `price.ts` and `risk.ts` are hand-kept copies of `ballast-common::price` and `ballast-common::risk`
   in `contracts/common`. There is no codegen, so a change on one side needs the matching edit on the
   other.
-- `scaledToDecimalString` throws on negative input; `decimalStringToScaled` accepts a leading minus.
+- `scaledToDecimalString` throws on negative input; `decimalStringToScaled` accepts a leading minus,
+  drops digits past the seventh, and throws on anything that is not a plain decimal (`""`, `"1.2.3"`, `"1e5"`).
 - Adding an event to `DELIVERABLE_WEBHOOK_EVENTS` promises subscribers it can arrive, so add it only
   once something emits it.
 - Rebuilding `dist/` restarts `pnpm dev` services (they run under `tsx watch`).

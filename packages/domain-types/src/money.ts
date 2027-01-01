@@ -17,12 +17,22 @@ export function scaledToDecimalString(raw: bigint): string {
   return `${whole}.${frac}`;
 }
 
-/** Postgres `numeric` money columns round-trip as decimal strings, not numbers — parse by hand. */
+const DECIMAL = /^-?\d+(\.\d+)?$/;
+
+/**
+ * Postgres `numeric` money columns round-trip as decimal strings, not numbers — parse by hand.
+ * Issuer price feeds go through here too, so anything that is not a plain decimal throws: read
+ * loosely, `""` is a price of 0 and `"1.2.3"` a price of 1.2. Digits past the seventh are dropped,
+ * toward zero.
+ */
 export function decimalStringToScaled(decimal: string): bigint {
+  if (typeof decimal !== "string" || !DECIMAL.test(decimal)) {
+    throw new Error(`money: not a decimal string: ${JSON.stringify(String(decimal).slice(0, 40))}`);
+  }
   const negative = decimal.startsWith("-");
   const unsigned = negative ? decimal.slice(1) : decimal;
   const [wholePart, fracPart = ""] = unsigned.split(".");
   const fracPadded = (fracPart + "0000000").slice(0, 7);
-  const combined = BigInt(wholePart || "0") * PRICE_SCALE + BigInt(fracPadded || "0");
+  const combined = BigInt(wholePart) * PRICE_SCALE + BigInt(fracPadded);
   return negative ? -combined : combined;
 }
