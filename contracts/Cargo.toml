@@ -11,6 +11,7 @@ members = [
     "integration-tests",
     "ltv-view-wire-shape",
     "test-utils",
+    "replay-market",
 ]
 
 [workspace.package]

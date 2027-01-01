@@ -33,6 +33,7 @@ jobs:
       - run: pnpm build
       - run: pnpm -r typecheck
       - run: pnpm -r test
+      - run: pnpm test:replay
 
   contracts:
     runs-on: ubuntu-latest
