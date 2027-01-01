@@ -19,3 +19,8 @@ ballast-pledge-vault = { path = "../pledge-vault", features = ["testutils"] }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+ballast-price-guard = { path = "../price-guard", features = ["testutils"] }
+ballast-replay-market = { path = "../replay-market", features = ["testutils"] }
+ballast-replay-naive-pool = { path = "../replay-naive-pool", features = ["testutils"] }
+ballast-test-utils = { path = "../test-utils" }
+ed25519-dalek = "2.2.0"

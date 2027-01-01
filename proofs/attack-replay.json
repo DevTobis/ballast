@@ -1,0 +1,256 @@
+{
+  "network": "testnet",
+  "startedAt": "2026-12-31T23:45:58.076Z",
+  "finishedAt": "2026-12-31T23:49:34.477Z",
+  "transactions": 41,
+  "contracts": {
+    "priceGuard": "CDWERL4E2737HURJMEIHMKKIW5DNZEDWZ4JGURRK3DMK7VKHJS5EEJ5A",
+    "creditLine": "CA75WZN567GC24MMNNGSB2D3JSFPN4UJRIW7M6P2JEODHVA7GY4ERKBB",
+    "pledgeVault": "CDO7IMY6ZH7FTM4I5DY3RA2TI5H6F4GV2YJ6QOSZETGMFT2ECPRRYSCW",
+    "thinMarket": "CBPOAUS6BWHZMGCUOVLYYOS3TUSV7QBJAIWFS4QTAB33LCK4UGUD646W",
+    "naivePool": "CBLXJV7UIBZDATCQNAHWGJ3VJG2Q5HUMDYSNKFYUYMFNI5HI6K2Z7OYI",
+    "share": "CATG5INQUHKY6TD6ITB33OHFGLMXONATD7AA7QLXYS2HR7GDZCNTKL4O",
+    "usdc": "CBBNOWBWZNN5RF6L4X7RW2LI3NKGHOOGB4EL3FMY2FPV3N5RA7F2O223"
+  },
+  "accounts": {
+    "admin": "GDBD76HKAWPXHRXF35TAHM3DQH2CBDXPHKDJREQRZ2TTWWLS7POG664I",
+    "publisher": "GCZVJTQDJURSZFRL4A36SK6WEEX4H7YOGVTOA3Y47LVXENVHAK3WTMSJ",
+    "risk": "GAE7USBU62M4UKCV3J3TADRHVIFCQLM6FS27PWQAACKVONU55AN5N5FA",
+    "lender": "GBH4PJX232LACRTA7WZQRY6VBCIFBLHQNLFQPYISSZ2ZMRMJ4CIDZH2T",
+    "attacker": "GAPT26Y5FUSTURYS7W3MV7ZW7ZWU5JJDO6TKKZE2TDALBCUPQIBJ7D6L",
+    "honest": "GBK7RBMWULKFZUIUNTYLXERQZZUFHXNCLPUHVHI4BZLN5AU6NMSGSAAU",
+    "fundIssuer": "GBOHUG5LQGSXJM37WWP6P44KBAAOMFKION4NS462U42UXDITQYS3K4EG",
+    "usdcIssuer": "GDZSSP3MTUNF3LLRNKY5QVBM37Q6B6XFOYPGQKI4QCXWDC3SU43AH4GQ"
+  },
+  "lines": {
+    "attacker": "0",
+    "honest": "1"
+  },
+  "wasm": {
+    "price_guard": "aa9be260b320180efd4aa02cbe2c0af56ef7beaa2e9557650c4e58947581afd4",
+    "credit_line": "a6b08f7af2277bcff624a540e6b5ed8a233bb5f49915d987da849b0704074a1f",
+    "pledge_vault": "ff6a574faa63905be605ff67f24af375ade6bc78905886bb8b5e497444abce92",
+    "replay_market": "81dd5ba1f53bd6b6d9e4aa70f0e06abe00289a7f662e7b753929964366ba1aaa",
+    "replay_naive_pool": "7db9bc6682dc19fedad30adab56d76366a16b08a97b00f648c155fba50e2a2d8"
+  },
+  "amounts": {
+    "pool": "1000000000000",
+    "pledgedShares": "15000000000",
+    "honestPrice": "10600000",
+    "pump": "95400000000"
+  },
+  "steps": [
+    {
+      "id": "honest-draw",
+      "lane": "ballast",
+      "outcome": "paid",
+      "text": "An honest borrower draws 500 from Ballast",
+      "hash": "fd4ef7b2564d0896fc9cbbd51d7759c88f9135355840d8b08f5dcbfb4a5869d3",
+      "ledger": 6547448,
+      "at": 1798760902,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Ok",
+        "naiveUsdc": "1000000000000",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "pump",
+      "lane": "market",
+      "outcome": "traded",
+      "text": "The attacker spends 9,540 in a thin market and the price goes from $1.06 to $106",
+      "hash": "193367121b1dfdf2ac79224d1a701c8e133abd3133415e36e9c6e4a1211e89e0",
+      "ledger": 6547450,
+      "at": 1798760912,
+      "after": {
+        "marketPrice": "1060000000",
+        "guardPrice": "10600000",
+        "guardStatus": "Ok",
+        "naiveUsdc": "1000000000000",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "naive-borrow",
+      "lane": "naive",
+      "outcome": "paid",
+      "text": "The one-price pool lends 100,000 against shares worth 1,590",
+      "hash": "70525c7adc80cbb87bbafb10ac48565411ecb71e18579afc3e311cbfcd48c614",
+      "ledger": 6547451,
+      "at": 1798760917,
+      "after": {
+        "marketPrice": "1060000000",
+        "guardPrice": "10600000",
+        "guardStatus": "Ok",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "relay-fake",
+      "lane": "guard",
+      "outcome": "noted",
+      "text": "Ballast is told the same faked price",
+      "hash": "482e68075c440bba8ce028a5e855e1eb9ac2199b4a17e4da907cca693df96098",
+      "ledger": 6547452,
+      "at": 1798760922,
+      "after": {
+        "marketPrice": "1060000000",
+        "guardPrice": "10600000",
+        "guardStatus": "Degraded",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "ballast-refuses",
+      "lane": "ballast",
+      "outcome": "refused",
+      "text": "Ballast refuses the same loan",
+      "hash": "22215bc529b1831f6f6e20e738b869dd515c1d0b3f330c663f19dc1e6789bc01",
+      "ledger": 6547453,
+      "at": 1798760927,
+      "after": {
+        "marketPrice": "1060000000",
+        "guardPrice": "10600000",
+        "guardStatus": "Degraded",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1005000000000"
+      }
+    },
+    {
+      "id": "honest-repay",
+      "lane": "ballast",
+      "outcome": "paid",
+      "text": "The honest borrower can still pay back 100",
+      "hash": "59948be27640ef3f7aa3b1c6f6db7b8d478da3eff9e901d044903d3a51c57489",
+      "ledger": 6547454,
+      "at": 1798760932,
+      "after": {
+        "marketPrice": "1060000000",
+        "guardPrice": "10600000",
+        "guardStatus": "Degraded",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1006000000000"
+      }
+    },
+    {
+      "id": "stolen-key",
+      "lane": "guard",
+      "outcome": "noted",
+      "text": "With the fund's stolen key, the attacker signs $106 as the official price",
+      "hash": "e07f1afb43cafecbba88811e0187c4b0aa49896c7805be1346a22b08b557e34f",
+      "ledger": 6547455,
+      "at": 1798760937,
+      "after": {
+        "marketPrice": "1060000000",
+        "guardPrice": "10600000",
+        "guardStatus": "Halted",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1006000000000"
+      }
+    },
+    {
+      "id": "ballast-refuses-again",
+      "lane": "ballast",
+      "outcome": "refused",
+      "text": "Both sources agree on the lie, and Ballast still refuses",
+      "hash": "1594a5318af69a94aaee6bfed8faa2a18114b0b8cf4f857a1f7b7e5fdd7a83e8",
+      "ledger": 6547456,
+      "at": 1798760942,
+      "after": {
+        "marketPrice": "1060000000",
+        "guardPrice": "10600000",
+        "guardStatus": "Halted",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1006000000000"
+      }
+    },
+    {
+      "id": "unwind",
+      "lane": "market",
+      "outcome": "traded",
+      "text": "The attacker sells back and the market returns to $1.06",
+      "hash": "c0f5bb869f6413ed3fc9b23b332a6f024f77e431d3bb431721f371a84371a352",
+      "ledger": 6547457,
+      "at": 1798760947,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Halted",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1006000000000"
+      }
+    },
+    {
+      "id": "truth",
+      "lane": "guard",
+      "outcome": "noted",
+      "text": "Both sources tell the truth again, and lending stays shut",
+      "hash": "5ff95b9c17122ba4161952a76c96797753b0b64330c8207be58dca596a093af2",
+      "ledger": 6547459,
+      "at": 1798760957,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Halted",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1006000000000"
+      }
+    },
+    {
+      "id": "still-shut",
+      "lane": "ballast",
+      "outcome": "refused",
+      "text": "Even an honest loan waits until a person has looked",
+      "hash": "fea53e8d34245ae44e92c8721ba83252cd08135eb31b92eb438f08c0ebfd922b",
+      "ledger": 6547460,
+      "at": 1798760962,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Halted",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1006000000000"
+      }
+    },
+    {
+      "id": "reopen",
+      "lane": "guard",
+      "outcome": "noted",
+      "text": "A person checks the price and reopens lending",
+      "hash": "eb1b96b3fb191a647ca0fbb9a955176be8070644bcc2fada688282646cd65401",
+      "ledger": 6547461,
+      "at": 1798760967,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Ok",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1006000000000"
+      }
+    },
+    {
+      "id": "honest-draw-again",
+      "lane": "ballast",
+      "outcome": "paid",
+      "text": "The honest borrower draws 100 again",
+      "hash": "4f485367c599b72e333a7dc6e92a16079094ffac9d63840eaa4eb77c30f38187",
+      "ledger": 6547462,
+      "at": 1798760972,
+      "after": {
+        "marketPrice": "10600000",
+        "guardPrice": "10600000",
+        "guardStatus": "Ok",
+        "naiveUsdc": "0",
+        "ballastUsdc": "1005000000000"
+      }
+    }
+  ],
+  "final": {
+    "attackerUsdc": "1095400000000",
+    "attackerDebtToBallast": "0"
+  }
+}

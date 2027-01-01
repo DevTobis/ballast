@@ -15,7 +15,10 @@
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "db:migrate": "pnpm --filter @ballast/db migrate",
-    "test:scripts": "bats scripts/test"
+    "test:scripts": "bats scripts/test",
+    "test:replay": "node --test scripts/test/*.test.mjs",
+    "replay:verify": "node scripts/attack-replay.mjs verify",
+    "replay:run": "node scripts/attack-replay.mjs run"
   },
   "devDependencies": {
     "bats": "^1.13.0",

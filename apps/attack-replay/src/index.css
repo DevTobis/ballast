@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+/* The console's Tactical Telemetry tokens (apps/console/src/index.css). Keep the two in step. */
+@theme {
+  --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  --color-bg: #0a0a0a;
+  --color-bg-raised: #121212;
+  --color-fg: #eaeaea;
+  --color-fg-dim: #9a9a9a;
+  --color-line: #2a2a2a;
+  --color-accent: #ff2a2a;
+  --color-ok: #4af626;
+}
+
+body {
+  background-color: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  -webkit-font-smoothing: antialiased;
+}
+
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgb(255 255 255 / 0.015) 2px,
+    rgb(255 255 255 / 0.015) 4px
+  );
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-fg);
+  outline-offset: 2px;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* Hazard stripes: only ever on a lender that has been emptied. */
+.hazard {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--color-accent) 0 10px,
+    var(--color-bg) 10px 20px
+  );
+}
+
+.level {
+  transform-origin: left;
+  transition: transform 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes stamp {
+  from {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+}
+
+.stamp {
+  animation: stamp 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}
