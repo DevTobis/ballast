@@ -44,6 +44,14 @@ describe("SpikoNavAdapter", () => {
     await expect(new SpikoNavAdapter(undefined, fetchImpl).fetchNav("EUTBL")).rejects.toThrow(/EUR.*FX/);
   });
 
+  it("refuses a malformed price instead of reading part of it", async () => {
+    const valid = fixture("spiko-ustbl-latest.json");
+    const body = { ...valid, amount: { ...valid.amount, value: "1.2.3" } };
+    await expect(new SpikoNavAdapter(undefined, fetchReturning(body)).fetchNav("USTBL")).rejects.toThrow(
+      'money: not a decimal string: "1.2.3"',
+    );
+  });
+
   it("surfaces an HTTP failure", async () => {
     const fetchImpl = fetchReturning({ error: "nope" }, false, 503);
     await expect(new SpikoNavAdapter(undefined, fetchImpl).fetchNav("USTBL")).rejects.toThrow(/503/);
@@ -178,6 +186,13 @@ describe("EtherfuseNavAdapter", () => {
     const nav = await new EtherfuseNavAdapter(undefined, fetchImpl).fetchNav("CETES");
     expect(nav.ts).toBe(250);
     expect(nav.value).toBe(657_660n);
+  });
+
+  it.each(["1.2.3", ".", "1e5"])("refuses the malformed price %j instead of reading part of it", async (cost) => {
+    const body = { ...fixture("etherfuse-cetes-cost.json"), token_cost_in_usd: cost };
+    await expect(new EtherfuseNavAdapter(undefined, fetchReturning(body)).fetchNav("CETES")).rejects.toThrow(
+      `money: not a decimal string: ${JSON.stringify(cost)}`,
+    );
   });
 
   it("throws clear error naming adapter, asset and field when token_cost_in_usd is missing", async () => {
